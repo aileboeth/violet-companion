@@ -28,7 +28,9 @@ def test_the_first_chat_is_a_first_meeting_and_she_is_not_next_to_you(db, data_d
     assert ContextEngine.FIRST_MEETING in text and ContextEngine.APART in text and ContextEngine.IDENTITY in text
     db.add_message("user", "incoming", "text", "你好呀")
     db.add_message("user", "incoming", "text", "我叫小周")
-    assert ContextEngine.NEW_TODAY in _bond(db)                    # later that day: still getting to know each other
+    bond_later = _bond(db)
+    # Staged Violet relies on its Stage 0 line rather than duplicating NEW_TODAY
+    assert "初识慢热" in bond_later and ContextEngine.NEW_TODAY not in bond_later
     full = "\n".join(ContextEngine(db).build("chat", "在吗").sections)
     assert full.count("【你们的关系和现在的情况】") == 1 and "【你们的相处" not in full
 
@@ -39,7 +41,7 @@ def test_only_a_persona_whose_story_puts_her_with_you_may_meet_you(db, data_dir)
     pt.switch(db, "quiet", "keep")
     text = _bond(db)
     assert "在同一所学校、住得也近" in text and ContextEngine.APART not in text
-    assert "长什么样、穿什么，只按对方自己说的" in text and "你手头还没有和对方的聊天记录" in text
+    assert "长什么样、穿什么，只按对方自己说的" in text and ContextEngine.RECORDS_NOTE in text
     pt.switch(db, "stepsister", "keep")
     assert "你们住在一起" in _bond(db)
     pt.switch(db, "violet", "keep")

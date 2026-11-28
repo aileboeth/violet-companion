@@ -384,14 +384,18 @@ def test_proactive_daily_life_materialization_and_stage_motive_alignment(isolate
     # Materialize today's daily events even without any chat turn today
     view = DailyLife(violetdb).ensure_today(now)
     assert view is not None
-    # Seed one guaranteed today unshared life_daily event + one yesterday life_daily event
+    # Seed one guaranteed today shareable life_daily event, one non-shareable chore, + one yesterday life_daily event
     violetdb.execute(
-        "INSERT OR REPLACE INTO life_events (uid, event_type, source, content, occurred_at, status, share_count, created_at, updated_at) "
-        "VALUES ('daily:2026-11-19:test_today', 'daily', 'life_daily', '下午把阳台上的绿萝换了水', '2026-11-19T15:00:00', 'happened', 0, '2026-11-19T15:00:00', '2026-11-19T15:00:00')"
+        "INSERT OR REPLACE INTO life_events (uid, event_type, source, content, occurred_at, status, share_count, source_detail, created_at, updated_at) "
+        "VALUES ('daily:2026-11-19:test_today', 'daily', 'life_daily', '下午把阳台上的绿萝换了水', '2026-11-19T15:00:00', 'happened', 0, '{\"shareable\": true}', '2026-11-19T15:00:00', '2026-11-19T15:00:00')"
     )
     violetdb.execute(
-        "INSERT OR REPLACE INTO life_events (uid, event_type, source, content, occurred_at, status, share_count, created_at, updated_at) "
-        "VALUES ('daily:2026-11-18:test_old', 'daily', 'life_daily', '昨天的旧日常不该再主动翻出来', '2026-11-18T15:00:00', 'happened', 0, '2026-11-18T15:00:00', '2026-11-18T15:00:00')"
+        "INSERT OR REPLACE INTO life_events (uid, event_type, source, content, occurred_at, status, share_count, source_detail, created_at, updated_at) "
+        "VALUES ('daily:2026-11-19:test_chore', 'daily', 'life_daily', '顺手擦了书桌上的台灯', '2026-11-19T16:00:00', 'happened', 0, '{\"shareable\": false}', '2026-11-19T16:00:00', '2026-11-19T16:00:00')"
+    )
+    violetdb.execute(
+        "INSERT OR REPLACE INTO life_events (uid, event_type, source, content, occurred_at, status, share_count, source_detail, created_at, updated_at) "
+        "VALUES ('daily:2026-11-18:test_old', 'daily', 'life_daily', '昨天的旧日常不该再主动翻出来', '2026-11-18T15:00:00', 'happened', 0, '{\"shareable\": true}', '2026-11-18T15:00:00', '2026-11-18T15:00:00')"
     )
 
     monkeypatch.setattr(violetdb, "now", lambda: "2026-11-19T20:30:00")
@@ -402,6 +406,7 @@ def test_proactive_daily_life_materialization_and_stage_motive_alignment(isolate
     daily_items = [e for e in shareable if e.get("type") == "violet_daily_event"]
     assert len(daily_items) == 1
     assert "昨天的旧日常" not in daily_items[0]["content"]
+    assert "台灯" not in daily_items[0]["content"]
 
     # Persona stage directly determines warmth_level (1 -> warming, 2 -> active, 3 -> deep)
     assert warmth_level(RelationshipView(stage="new"), {"index": 1, "total": 5, "label": "慢慢靠近"}) == 1
@@ -443,7 +448,7 @@ def test_per_stage_samples_and_enriched_stage_payload(isolated_data, violetdb):
     pt.switch(violetdb, "violet", "keep")
     st_v = pt.stage(None, violetdb)
     bond = "\n".join(ContextEngine(violetdb).build("chat", "你好").sections)
-    assert "语气感受" in bond and st_v["items"][0]["sample"] in bond
+    assert "语气参考" in bond and st_v["items"][0]["sample"] in bond
 
 
 # ---------------------------------------------------------------------------
@@ -568,13 +573,15 @@ def test_stage_scaled_proactive_warmth_pace_and_daily_life(isolated_data, violet
     # Distance view always drops warmth back to 0
     assert warmth_level(RelationshipView(stage="distance"), {"index": 3, "total": 5}) == 0
 
-    # DailyLife at Stage 2 never rolls a 0-item quiet day and plans all 3 daily slots
+    # DailyLife at Stage 2 stays warmth-invariant: still respects quiet_day_probability and caps items at [1, 2]
     pt.set_stage(None, 2)
     dl = DailyLife(violetdb)
-    dl.daily = {**dl.daily, "quiet_day_probability": 0.99}
     tz = timezone(timedelta(hours=8))
+    dl.daily = {**dl.daily, "quiet_day_probability": 1.0}
+    assert dl.plan_for(date(2026, 11, 23), tz) == []
+    dl.daily = {**dl.daily, "quiet_day_probability": 0.0}
     plan = dl.plan_for(date(2026, 11, 23), tz)
-    assert len(plan) == 3
+    assert 1 <= len(plan) <= 2
 
     # Single-call proactive note includes warmth level and non-DND note when VIOLET_SCHEDULE_PROACTIVE=0
     monkeypatch.setenv("VIOLET_SCHEDULE_PROACTIVE", "0")

@@ -240,7 +240,7 @@ def apply(kwargs: dict[str, Any]) -> dict[str, Any]:
     policy_extra_body = policy.get("extra_body")
     if isinstance(policy_extra_body, dict) and policy_extra_body:
         out["extra_body"] = {**policy_extra_body, **(out.get("extra_body") or {})}
-    if isinstance(out.get("tools"), list):
+    if isinstance(out.get("tools"), list) and provider(model) == "gemini":
         out["tools"] = _strip_empty_tool_parameters(out["tools"])
     return _cache_hints(out)
 

@@ -28,7 +28,7 @@ from typing import Any, Protocol
 from ai.consistency import ConsistencyGuard
 from ai.life_store import LifeStore
 from ai.memory_model import parse_time
-from ai.persona import PersonaCore, PersonaDynamics, life_config
+from ai.persona import PersonaCore, PersonaDynamics, life_config, merged_interests
 from ai.settings import env_bool, now_local
 
 logger = logging.getLogger("violet.life")
@@ -42,10 +42,10 @@ class Proposer(Protocol):
 
 
 class TemplateProposer:
-    """Mundane content from life_config.json -- no drama, no invented background."""
+    """Mundane content from life_config.json merged with persona life_interests -- no drama, no invented background."""
 
-    def __init__(self, config: dict[str, Any]):
-        self.interests = config.get("interests", {})
+    def __init__(self, config: dict[str, Any], core: PersonaCore | None = None):
+        self.interests = merged_interests(config, core.data if core is not None else None)
 
     def new_thread(self, interest_key, rng, used_items):
         spec = self.interests.get(interest_key)
@@ -103,8 +103,9 @@ class LifeEngine:
             return {"outcome": "too_early", "run_key": run_key}     # the day is not over yet; not claimed
         if not self.store.claim_run(run_key):
             return {"outcome": "already_ran", "run_key": run_key}
-        # the salt is a fixed random-seed string, not a name: kept from before the rename so seeded days stay the same
-        rng = random.Random(f"{self.config.get('seed_salt', 'eve')}:{run_key}")
+        from ai.daily_life import _install_seed
+        persona_name = str((self.core.data.get("identity") or {}).get("name") or "")
+        rng = random.Random(f"{self.config.get('seed_salt', 'eve')}:{_install_seed()}:{persona_name}:{run_key}")
         try:
             result = self._run(now, rng)
         except Exception as exc:
@@ -184,7 +185,8 @@ class LifeEngine:
 
     def _start_thread(self, now: datetime, rng: random.Random, active: list[dict[str, Any]]) -> dict[str, Any] | None:
         busy_interests = {t["interest_key"] for t in active}
-        interests = [k for k in self.core.interest_keys if k not in busy_interests and k in self.config.get("interests", {})]
+        available = merged_interests(self.config, self.core.data)
+        interests = [k for k in self.core.interest_keys if k not in busy_interests and k in available]
         if not interests:
             return None
         interest = rng.choice(interests)

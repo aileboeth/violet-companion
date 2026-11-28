@@ -24,7 +24,7 @@ from typing import Any
 from ai.consistency import ConsistencyGuard
 from ai.life_store import LifeStore
 from ai.memory_model import _bigrams, mentions_topic, parse_time
-from ai.persona import life_config
+from ai.persona import life_config, merged_interests
 from ai.settings import env_bool
 
 logger = logging.getLogger("violet.life.daily")
@@ -32,7 +32,12 @@ logger = logging.getLogger("violet.life.daily")
 SOURCE = "life_daily"
 _TITLE_RE = re.compile(r"《([^》]{1,30})》")
 _QUANTIFIER_RE = re.compile(r"^(几首|几条|几本|一张|一位|一些|一首|一本)")
-_WEEKDAY_CLASS_RE = re.compile(r"(早课|高数|早八|专业课|体育课|上课|上完课|上一节|上了一|教学楼|教室|早读)")
+_WEEKDAY_CLASS_RE = re.compile(
+    r"(早课|高数|早八|专业课|体育课|上课|上完课|上一节|上了一|教学楼|教室|早读|课堂|讲义|实验|自习室|便当|小组作业|车站等车|社团活动室)"
+)
+_UPBEAT_OUTING_RE = re.compile(
+    r"(夜市|花店|手工店|新开的|奶茶店|公园|逛了一圈|球场|看花|挑毛线|拉面|面馆|书店|咖啡馆|吃米线|逛街|长椅|超市|菜市场|散步|散了会儿步|逛小店)"
+)
 _SLOT_FALLBACK_LABELS = {"morning": "上午", "afternoon": "下午", "evening": "晚上"}
 _DOING_PREFIX_RE = re.compile(r"^(?:刚|刚刚)?(?:正)?在")
 
@@ -218,77 +223,129 @@ class DailyLife:
         self.config = config or life_config()
         self.daily = self.config.get("daily") or {}
         self.store = LifeStore(db)
+        try:
+            self._shipped_quiet_prob = float((life_config().get("daily") or {}).get("quiet_day_probability", 0.30))
+        except Exception:                                    # noqa: BLE001
+            self._shipped_quiet_prob = 0.30
 
     def enabled(self) -> bool:
         return bool(self.daily.get("enabled", False) and self.daily.get("slots")) and env_bool("VIOLET_DAILY_LIFE", True)
 
     # ------------------------------------------------------------------
-    def _persona(self) -> tuple[str, dict[str, Any]]:
-        """(her name, her own day's slots or the shipped ones)."""
+    def _persona_data(self) -> dict[str, Any]:
         try:
             from ai.persona import PersonaCore
             data = PersonaCore.load().data
+            return data if isinstance(data, dict) else {}
         except Exception:                                    # noqa: BLE001
-            data = {}
+            return {}
+
+    def _persona(self) -> tuple[str, dict[str, Any]]:
+        """(her name, her own day's slots or the shipped ones)."""
+        data = self._persona_data()
         own = data.get("daily")
         name = str((data.get("identity") or {}).get("name") or "")
         return name, own if isinstance(own, dict) and own else self.daily["slots"]
 
-    def _warmth_level(self) -> int:
+    def _quiet_day_probability(self, pdata: dict[str, Any]) -> float:
+        cfg_val = self.daily.get("quiet_day_probability")
+        if cfg_val is not None and float(cfg_val) != self._shipped_quiet_prob:
+            return float(cfg_val)
+        p_val = pdata.get("daily_quiet_probability")
+        if p_val is not None:
+            return float(p_val)
+        if cfg_val is not None:
+            return float(cfg_val)
+        return 0.30
+
+    def _items_per_day(self, pdata: dict[str, Any]) -> tuple[int, int]:
+        own = pdata.get("daily_items_per_day")
+        if isinstance(own, (list, tuple)) and len(own) >= 2:
+            lo = max(1, int(own[0]))
+            hi = max(lo, int(own[1]))
+            return lo, hi
+        lo_raw, hi_raw = (list(self.daily.get("items_per_day") or [1, 2]) + [2])[:2]
+        lo = max(1, int(lo_raw))
+        hi = max(lo, min(int(hi_raw), 2))
+        return lo, hi
+
+    def _has_active_drama_arc(self) -> bool:
         try:
-            from ai import persona_templates as pt
-            from ai.relationship import assess, warmth_level
-            rel = pt.relationship(None)
-            return warmth_level(assess(self.db), pt.stage(None, self.db), rel_kind=rel.get("kind"))
+            row = self.db.fetch_one(
+                "SELECT tone, status FROM story_arcs WHERE status IN ('active', 'climax') ORDER BY id DESC LIMIT 1"
+            )
+            return bool(row and str(row.get("tone") or "").lower() == "drama")
         except Exception:                                    # noqa: BLE001
-            return 0
+            return False
 
     def plan_for(self, day: date, tz) -> list[dict[str, Any]]:
-        """The whole day, decided from the date (and what the days before it already had).
+        """The whole day, decided purely from the date, install seed, persona, and repeat window.
 
-        2026-11-12 (virtual test: every persona of every install said "昨天在家做了蛋炒饭，有点咸" on its first day):
-        the seed was the date alone and the slots one shared list -- the same day for everybody, in Violet's flat. Now a
-        persona brings her own slots ("daily" in her template: the 继妹 cooks at home, the 学妹 sits in the club room),
-        and the seed is this install's own (control/life-seed), her name and the date: still the same day every time
-        it is looked at."""
-        name, slots_spec = self._persona()
-        rng = random.Random(f"{self.daily.get('seed_salt', 'eve-day')}:{_install_seed()}:{name}:{day.isoformat()}")
-        from ai.relationship import proactive_pace
-        pace = proactive_pace(self._warmth_level())
+        Never reads live warmth_level so crossing a stage threshold mid-conversation cannot retroactively mutate
+        today's or yesterday's planned items.
+        """
+        pdata = self._persona_data()
+        own = pdata.get("daily")
+        persona_name = str((pdata.get("identity") or {}).get("name") or "")
+        slots_spec = own if isinstance(own, dict) and own else self.daily["slots"]
+        rng = random.Random(f"{self.daily.get('seed_salt', 'eve-day')}:{_install_seed()}:{persona_name}:{day.isoformat()}")
         quiet_roll = rng.random()
-        if pace["allow_quiet_day"] and quiet_roll < float(self.daily.get("quiet_day_probability", 0.15)):
+        if quiet_roll < self._quiet_day_probability(pdata):
             return []
         slots = list(slots_spec.items())
-        lo, hi = (list(self.daily.get("items_per_day") or [1, 3]) + [3])[:2]
-        lo = max(int(lo), int(pace["daily_min_items"]))
-        hi = max(int(hi), lo)
+        lo, hi = self._items_per_day(pdata)
         count = min(rng.randint(lo, hi), len(slots))
         day_start = datetime(day.year, day.month, day.day, tzinfo=tz)
         window = timedelta(days=float(self.daily.get("repeat_window_days", 5)))
-        recent = {e["content"] for e in self.store.events(("happened",), since=(day_start - window).isoformat(),
-                                                          until=day_start.isoformat())
-                  if e["source"] == SOURCE}
+        recent = {
+            e["content"]
+            for e in self.store.events(
+                ("happened",),
+                since=(day_start - window).isoformat(),
+                until=(day_start + window + timedelta(days=1)).isoformat(),
+            )
+            if e["source"] == SOURCE and str(e.get("occurred_at") or "")[:10] != day.isoformat()
+        }
+        drama_active = self._has_active_drama_arc()
         minutes = int(self.daily.get("duration_minutes", 45))
         items = []
         for index in sorted(rng.sample(range(len(slots)), count)):
-            name, spec = slots[index]
+            slot_name, spec = slots[index]
             pool = list(spec.get("items") or [])
             if day.weekday() >= 5:
                 weekend_pool = [
                     i for i in pool
-                    if not _WEEKDAY_CLASS_RE.search(f"{i.get('done', '')} {i.get('doing', '')}")
+                    if not i.get("weekdays_only")
+                    and not _WEEKDAY_CLASS_RE.search(f"{i.get('done', '')} {i.get('doing', '')}")
                 ]
                 if weekend_pool:
                     pool = weekend_pool
+            if drama_active:
+                calm_pool = [
+                    i for i in pool
+                    if str(i.get("mood") or "").lower() != "upbeat"
+                    and not i.get("outing")
+                    and not _UPBEAT_OUTING_RE.search(f"{i.get('done', '')} {i.get('doing', '')}")
+                ]
+                if not calm_pool:
+                    continue
+                pool = calm_pool
             options = [i for i in pool if i["done"] not in recent] or pool
             if not options:
                 continue
             choice = rng.choice(options)
             first, last = spec.get("hours") or [9, 21]
             start = day_start.replace(hour=rng.randint(int(first), int(last) - 1), minute=rng.choice((0, 15, 30, 45)))
-            items.append({"slot": name, "label": spec.get("label", name), "done": choice["done"],
-                          "doing": choice.get("doing") or choice["done"], "start": start, "minutes": minutes,
-                          "uid": f"daily:{day.isoformat()}:{name}"})
+            items.append({
+                "slot": slot_name,
+                "label": spec.get("label", slot_name),
+                "done": choice["done"],
+                "doing": choice.get("doing") or choice["done"],
+                "shareable": bool(choice.get("shareable", False)),
+                "start": start,
+                "minutes": minutes,
+                "uid": f"daily:{day.isoformat()}:{slot_name}",
+            })
         return items
 
     def _messages(self, day: date) -> list[tuple[datetime, str]]:
@@ -411,8 +468,9 @@ class DailyLife:
         return view
 
     def ensure_today(self, now: datetime | None = None) -> dict[str, Any] | None:
-        """Materialise today's daily items on demand (e.g. before a proactive check so she still has a day even when the
-        owner has not messaged yet). Skips AI personas and disabled daily life."""
+        """Materialise backfill days oldest-first and today's daily items on demand (e.g. before a proactive check so
+        consecutive days honour repeat_window_days even when proactive runs before context backfill). Skips AI personas
+        and disabled daily life."""
         if not self.enabled():
             return None
         try:
@@ -422,11 +480,19 @@ class DailyLife:
         except Exception:                                    # noqa: BLE001
             pass
         now = now or parse_time(self.db.now())
-        try:
-            return self.day(now.date(), now)
-        except Exception:                                    # noqa: BLE001
-            logger.exception("daily life ensure_today for %s unavailable", now.date())
-            return None
+        days = max(0, int(self.daily.get("backfill_days", 2)))
+        today_view: dict[str, Any] | None = None
+        for back in range(days, -1, -1):
+            target = now.date() - timedelta(days=back)
+            try:
+                view = self.day(target, now)
+                if back == 0:
+                    today_view = view
+            except Exception:                                # noqa: BLE001
+                logger.exception("daily life ensure_today for %s unavailable", target)
+                if back == 0:
+                    return None
+        return today_view
 
     def recent(self, now: datetime | None = None) -> list[dict[str, Any]]:
         """Today and the days before it (oldest first); empty when disabled."""
@@ -446,7 +512,12 @@ class DailyLife:
         proposal = {"thread_id": None, "plan_id": None, "event_type": "daily", "content": item["done"],
                     "occurred_at": item["start"].isoformat(), "duration_minutes": item["minutes"],
                     "source": SOURCE,
-                    "source_detail": {"slot": item["slot"], "label": item["label"], "doing": item["doing"]},
+                    "source_detail": {
+                        "slot": item["slot"],
+                        "label": item["label"],
+                        "doing": item["doing"],
+                        "shareable": bool(item.get("shareable", False)),
+                    },
                     "completes_plan": False}
         violations = ConsistencyGuard(self.db, config=self.config).check_event(proposal, now.isoformat())
         if violations:
@@ -463,8 +534,7 @@ class DailyLife:
 # ----------------------------------------------------------------------
 def item_details(content: str, config: dict[str, Any] | None = None) -> str:
     """Concrete details configured for an item mentioned in ``content`` ("几首钢琴曲" -> 德彪西的《月光》…)."""
-    config = config if config is not None else life_config()
-    for spec in (config.get("interests") or {}).values():
+    for spec in merged_interests(config).values():
         for item, detail in (spec.get("details") or {}).items():
             if item in (content or ""):
                 return detail
@@ -472,10 +542,9 @@ def item_details(content: str, config: dict[str, Any] | None = None) -> str:
 
 
 def life_terms(content: str, config: dict[str, Any] | None = None) -> list[str]:
-    config = config if config is not None else life_config()
     content = content or ""
     terms = _TITLE_RE.findall(content)
-    for spec in (config.get("interests") or {}).values():
+    for spec in merged_interests(config).values():
         for item in spec.get("items") or []:
             if item in content:
                 bare = _QUANTIFIER_RE.sub("", item)

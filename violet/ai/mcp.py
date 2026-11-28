@@ -897,6 +897,7 @@ class MCPToolBridge:
         """Prepare tool lists for every server. Never raises for a single bad server."""
         for index, server in enumerate(self.servers):
             await self._prepare_server(index, server)
+        self.tools.sort(key=lambda t: str((t.get("function") or {}).get("name") or ""))
 
     def _mark_unavailable(self, index: int, server: dict[str, Any], code: str, message: str) -> None:
         name = _server_name(server, index)
@@ -962,7 +963,7 @@ class MCPToolBridge:
 
         unclassified = []
         switched_off = set(server.get("disabled_tools") or [])
-        for tool in tools:
+        for tool in sorted(tools, key=lambda t: str(t.get("name") or "")):
             permission = classify_tool_permission(server, tool["name"], tool.get("annotations"), server_name=name)
             full_name = f"{name}__{tool['name']}"
             if permission == PERMISSION_UNKNOWN:
@@ -984,6 +985,7 @@ class MCPToolBridge:
                                                            extra={"needs_approval": True} if ask else {})
             self.schemas[full_name] = tool.get("inputSchema") or {}
             self.tools.append(tool_schema_to_openai_tool(full_name, tool.get("description"), tool.get("inputSchema")))
+        self.tools.sort(key=lambda t: str((t.get("function") or {}).get("name") or ""))
         state.unclassified_tools = unclassified
         if unclassified:
             logger.info("MCP %s: %d tool(s) not in the allowlist and hidden: %s", name, len(unclassified),

@@ -30,7 +30,16 @@ from ai.conversation_state import (
     life_topic_key,
     memory_topic_key,
 )
-from ai.memory_model import PROGRESS_LABELS, event_deadline, parse_time, touches_topic
+from ai.memory_model import (
+    PROGRESS_LABELS,
+    effective_event_deadline,
+    event_deadline,
+    is_date_only,
+    mentions_topic,
+    parse_time,
+    shared_topic_terms,
+    touches_topic,
+)
 from ai.profile_schema import BUSY_VALUES_NO_CLASS_RE, BUSY_VALUES_RE
 from ai.profile_store import Profile
 from ai.settings import env_bool
@@ -76,6 +85,63 @@ CHECKIN_RE = re.compile(
     r"(今天|今晚|今早|最近|这两天|这几天)[^，。！？!?\n]{0,8}(怎么样|怎么过|还好吗|还顺|顺不顺|累不累|忙不忙|过得)|"
     r"吃(饭)?了(吗|没)|吃得怎么样|在干嘛|在做什么|起床了(吗|没)"
 )
+_SLEEP_IN_HINT_RE = re.compile(r"睡懒觉|补觉|午睡|多睡会儿|多睡一会|睡到自然醒|晚点起|晚起")
+_PASSIVE_DAY_PLAN_RE = re.compile(
+    r"睡懒觉|补觉|窝在宿舍|待在宿舍|呆在宿舍|宅在宿舍|宿舍待一天|宅在家|待在家|呆在家|在家待着|在家呆着|在家待一天|窝在家|不出门"
+)
+_OUTING_EVENT_RE = re.compile(r"出去玩|出门|去吃饭|约饭|聚餐|聚会|逛街|去逛|外出|出游|去外面|出去吃|见面|去图书馆|去咖啡馆|去看电影|出去逛")
+_SEEDED_CUE_RE = re.compile(
+    r"走神|静不下|心烦|烦|不对劲|陌生|消息|电话|刚才|停顿|情绪|累|叹气|想事情|愣|发呆|睡不着|睡不好|不安|闷|算了|没事|……"
+)
+
+
+def _ensure_tz(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=_zone()) if dt.tzinfo is None else dt
+
+
+def _parse_json_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return {}
+
+
+def _story_beat_touched(
+    sent_text: str,
+    offered_story: dict[str, Any],
+    *,
+    offered_life_events: list[dict[str, Any]],
+    shared_life_ids: list[int],
+) -> bool:
+    """Whether the actual sent proactive text genuinely touched the offered story beat (not hijacked by chores)."""
+    text = (sent_text or "").strip()
+    if not text:
+        return False
+    hook = str(offered_story.get("hook") or "").strip()
+    title = str(offered_story.get("title") or "").strip()
+    cast = [str(x).strip() for x in (offered_story.get("cast") or []) if str(x).strip()]
+    combined = " ".join(part for part in (title, hook, *cast) if part)
+    direct_hit = bool(
+        (hook and (touches_topic(text, hook) or mentions_topic(text, hook)))
+        or (title and mentions_topic(text, title))
+        or (combined and shared_topic_terms(text, combined))
+        or any(len(item) >= 2 and item in text for item in cast)
+    )
+    if shared_life_ids:
+        return direct_hit
+    if direct_hit:
+        return True
+    if offered_story.get("status") == "seeded" and not offered_life_events:
+        return bool(_SEEDED_CUE_RE.search(text))
+    return False
 
 
 def now_china() -> datetime:
@@ -517,6 +583,7 @@ class ProactiveScheduler:
     # ------------------------------------------------------------------
     def _is_due(self, current: datetime, ignore_next_at: bool = False) -> tuple[bool, str]:
         from ai import test_mode
+        current = _ensure_tz(current) or now_china()
         if test_mode.active():
             return False, "test mode"
         next_at = self._get_next_proactive_at()
@@ -531,7 +598,7 @@ class ProactiveScheduler:
         since_user = minutes_since(self._latest_user_message_at(), current)
         if since_user is None:
             return False, "no user message yet"
-        min_after_user, min_between, _, _ = self._effective_intervals(current)
+        min_after_user, min_between, level, _ = self._effective_intervals(current)
         if since_user < min_after_user:
             return False, "too soon after user message"
         since_sent = minutes_since(self._latest_proactive_sent_at(), current)
@@ -541,22 +608,105 @@ class ProactiveScheduler:
         proactive_pref = prefs.get("proactive_chat") or {}
         if proactive_pref.get("origin") == "explicit" and proactive_pref.get("value") == "no":
             return False, "the user asked Violet not to start conversations"
-        daily_limit = int(self.config.get("daily_message_limit", 3))
-        if proactive_pref.get("origin") == "explicit" and proactive_pref.get("value") == "less":
-            daily_limit = min(daily_limit, 1)
         busy = self._busy_situation()
         if busy is not None:
             return False, f"the user said they are busy ({busy['value']}) until {busy['expires_at'][5:16]}"
+        sleeping = self._sleep_gate(current, postpone=not ignore_next_at)
+        if sleeping is not None:
+            return False, sleeping
         gate = self._schedule_gate(current)
         if gate is not None and gate.blocked:
             self._postpone_past(gate)
             return False, gate.reason()
+        daily_limit = self._effective_daily_limit(current, level=level)
         if self._today_sent_count(current) >= daily_limit:
             return False, "daily proactive limit reached"
         unanswered = self.unanswered_count(current)
         if unanswered >= int(self.config.get("max_cold_streak", 2)):
             return False, f"waiting for the user to reply ({unanswered} unanswered)"
         return True, "due"
+
+    @staticmethod
+    def _active_relationship() -> tuple[str | None, str]:
+        try:
+            from ai import persona_templates as pt
+            rel = pt.relationship(None) or {}
+            return rel.get("kind"), str(rel.get("label") or "").strip()
+        except Exception:                                    # noqa: BLE001
+            return None, ""
+
+    def _has_sleep_in_hint(self, current: datetime) -> bool:
+        today_iso = current.date().isoformat()
+        try:
+            for s in self.profile.situations.current(["availability", "activity"]):
+                if _SLEEP_IN_HINT_RE.search(str(s.get("value") or "")):
+                    return True
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            for m in violetdb.list_recent_event_memories(kinds=["event", "background"], include_ended=False, limit=15):
+                if m.get("status") != "active":
+                    continue
+                et = str(m.get("event_time") or "").strip()
+                if et and et[:10] != today_iso:
+                    continue
+                if _SLEEP_IN_HINT_RE.search(str(m.get("content") or "")):
+                    return True
+        except Exception:                                    # noqa: BLE001
+            pass
+        return False
+
+    def _sleep_gate(self, current: datetime, *, postpone: bool = True) -> str | None:
+        try:
+            from ai import phone_state
+            sleeping, reason = phone_state.sleep_check(current, sleep_in_hint=self._has_sleep_in_hint(current))
+        except Exception:                                    # noqa: BLE001
+            return None
+        if not sleeping:
+            return None
+        if postpone:
+            later = current + timedelta(minutes=random.randint(30, 60))
+            current_next = self._get_next_proactive_at()
+            if current_next is None or current_next <= current:
+                self._set_next_proactive_at(later)
+        return reason or "user likely sleeping"
+
+    def _has_priority_topic(self, current: datetime, *, level: int) -> bool:
+        try:
+            if self._shareable_story_beat(current, warmth_level=level):
+                return True
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            cooling = self.tracker.cooling_topics()
+            cooling_ids = {c.get("memory_id") for c in cooling if c.get("memory_id")}
+            if self._mentionable_upcoming_events(cooling_ids, current):
+                return True
+        except Exception:                                    # noqa: BLE001
+            pass
+        return False
+
+    def _effective_daily_limit(
+        self,
+        current: datetime,
+        *,
+        level: int | None = None,
+        has_priority_topic: bool | None = None,
+    ) -> int:
+        limit = int(self.config.get("daily_message_limit", 3))
+        try:
+            proactive_pref = self.profile.preferences.effective().get("proactive_chat") or {}
+        except Exception:                                    # noqa: BLE001
+            proactive_pref = {}
+        if proactive_pref.get("origin") == "explicit" and proactive_pref.get("value") == "less":
+            limit = min(limit, 1)
+        if level is None:
+            _, _, _, level, _ = self._warmth_profile(current)
+        if level == 0:
+            if has_priority_topic is None:
+                has_priority_topic = self._has_priority_topic(current, level=level)
+            limit = min(limit, 2 if has_priority_topic else 1)
+        return limit
 
     def _in_quiet_hours(self, current: datetime) -> bool:
         quiet = self.config.get("quiet_hours") or {}
@@ -596,6 +746,7 @@ class ProactiveScheduler:
     # Single-call proactive context & direct note for ChatAgent
     # ------------------------------------------------------------------
     def _build_event_context(self, current: datetime) -> dict[str, Any]:
+        current = _ensure_tz(current) or now_china()
         try:
             from ai.daily_life import DailyLife
             DailyLife(violetdb).ensure_today(current)
@@ -603,14 +754,19 @@ class ProactiveScheduler:
             logger.debug("[ProactiveScheduler] daily life ensure_today skipped", exc_info=True)
 
         from ai.relationship import WARMTH_LABELS
-        view, _, _, level, _ = self._warmth_profile(current)
+        view, persona_stage, rel_kind, level, _ = self._warmth_profile(current)
+        _, rel_label = self._active_relationship()
         state = self._conversation_state(current)
         schedule_moments = self._schedule_moments(current)
         if schedule_moments:
             state["allowed_schedule_moments"] = schedule_moments
         story_beat = self._shareable_story_beat(current, warmth_level=level)
-        if story_beat:
+        if story_beat and view.stage != "distance":
             state["offered_story_beat"] = story_beat
+            # Never mix mundane life_events onto an active/seeded story proactive (#219 #1)
+            state["allowed_life_events"] = []
+        else:
+            story_beat = None
         unanswered = self._unanswered_proactive(current)
         recent, habit_note = self._recent_proactive(current)
         plans = self._shareable_open_plans(current)
@@ -621,9 +777,12 @@ class ProactiveScheduler:
         except Exception:                                    # noqa: BLE001
             proactive_pref = {}
         less_proactive = proactive_pref.get("value") == "less"
-        daily_limit = int(self.config.get("daily_message_limit", 3))
-        if proactive_pref.get("origin") == "explicit" and less_proactive:
-            daily_limit = min(daily_limit, 1)
+        upcoming = [m for m in state.get("allowed_memories") or [] if m.get("type") == "upcoming_event"]
+        daily_limit = self._effective_daily_limit(
+            current,
+            level=level,
+            has_priority_topic=bool(story_beat or upcoming),
+        )
         class_ok = not env_bool("VIOLET_SCHEDULE_PROACTIVE", False)
 
         note, summary_topic = self._compose_proactive_note(
@@ -633,8 +792,8 @@ class ProactiveScheduler:
             sent_today=sent_today,
             daily_limit=daily_limit,
             unanswered=unanswered,
-            life_events=state.get("allowed_life_events") or [],
-            upcoming=[m for m in state.get("allowed_memories") or [] if m.get("type") == "upcoming_event"],
+            life_events=[] if story_beat else (state.get("allowed_life_events") or []),
+            upcoming=upcoming,
             open_plans=plans,
             web_findings=state.get("allowed_web_findings") or [],
             schedule_moments=schedule_moments,
@@ -643,6 +802,9 @@ class ProactiveScheduler:
             habit_note=habit_note,
             class_ok=class_ok,
             less_proactive=less_proactive,
+            rel_kind=rel_kind,
+            rel_label=rel_label,
+            persona_stage=persona_stage,
         )
         return {
             "event_type": "scheduled_proactive_check",
@@ -682,36 +844,82 @@ class ProactiveScheduler:
         class_ok: bool,
         less_proactive: bool = False,
         story_beat: dict[str, Any] | None = None,
+        rel_kind: str | None = None,
+        rel_label: str = "",
+        persona_stage: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         from ai.relationship import WARMTH_LABELS
+        if rel_kind is None:
+            rel_kind, detected_label = self._active_relationship()
+            if not rel_label:
+                rel_label = detected_label
+            if persona_stage is None:
+                try:
+                    from ai import persona_templates as pt
+                    persona_stage = pt.stage(None, violetdb)
+                except Exception:                            # noqa: BLE001
+                    persona_stage = None
         gap = _format_gap(since_user)
+        warmth_label = WARMTH_LABELS.get(level, WARMTH_LABELS[0])
+        stage_label = str((persona_stage or {}).get("label") or "").strip()
+        is_builtin_rel = rel_kind == "persona"
+        rel_prefix = (
+            f"你们的设定关系是「{rel_label or '默认关系'}」"
+            + (f"，当前处于阶段「{stage_label}」" if stage_label else "")
+            + f"（热度：{warmth_label}）"
+        )
         lines: list[str] = ["【主动联系参考】"]
         if view.stage == "distance":
             lines.append("- 对方明确要求保持轻松友好的距离：除非下面有很具体值得分享的小事，否则直接输出 [NO_REPLY]；即便开口也不撒娇、不用亲昵称呼。")
             topic = "distance"
         elif less_proactive:
             lines.append(
-                f"- 对方希望你平时少主动发消息（当前热度：{WARMTH_LABELS.get(level, WARMTH_LABELS[0])}，"
+                f"- 对方希望你平时少主动发消息（当前热度：{warmth_label}，"
                 f"距对方上次说话约 {gap}，今日已主动 {sent_today}/{daily_limit} 次）："
                 "尊重对方的节奏，克制一点；下面有具体值得分享的小事或临近事项时再简短自然地说一句，"
                 "没有合适内容就直接输出 [NO_REPLY]，不用刻意来蹭存在感。"
             )
             topic = "less_proactive"
         elif level >= 3:
-            lines.append(f"- 你们已经很亲近（{WARMTH_LABELS[level]}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                         "可以自然热情地来蹭个存在感、分享刚发生的小事、撒个娇或说一句想对方，贴合你的人设和阶段，简短自然即可。")
+            if is_builtin_rel:
+                lines.append(
+                    f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                    "按你的人设和当前阶段自然热情地来找对方、分享刚发生的小事、撒个娇或说一句想对方，简短自然即可。"
+                )
+            else:
+                lines.append(f"- 你们已经很亲近（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                             "可以自然热情地来蹭个存在感、分享刚发生的小事、撒个娇或说一句想对方，贴合你的人设和阶段，简短自然即可。")
             topic = "warm_deep"
         elif level == 2:
-            lines.append(f"- 你们已经挺熟了（{WARMTH_LABELS[level]}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                         "只要有今天的小事、想念或随口冒出的小念头，就大方发一句（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）。")
+            if is_builtin_rel:
+                lines.append(
+                    f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                    "按你们的关系和当前阶段自然开口即可，有今天的小念头、对对方的在意或具体小事就大方发一句（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）。"
+                )
+            else:
+                lines.append(f"- 你们已经挺熟了（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                             "只要有今天的小事、想念或随口冒出的小念头，就大方发一句（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）。")
             topic = "warm_active"
         elif level == 1:
-            lines.append(f"- 你们正在慢慢熟起来（{WARMTH_LABELS[level]}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                         "有下面的生活小事、计划，或隔了一阵子想轻轻搭一句时，自然说一句就好。")
+            if is_builtin_rel:
+                lines.append(
+                    f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                    "按你们原本的关系和当前阶段的分寸来，有顺口想提的小念头、对对方的在意或临近事项时自然发一句就好，不必装作初识。"
+                )
+            else:
+                lines.append(f"- 你们正在慢慢熟起来（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                             "有下面的生活小事、计划，或隔了一阵子想轻轻搭一句时，自然说一句就好。")
             topic = "warming"
         else:
-            lines.append(f"- 你们还在互相熟悉（{WARMTH_LABELS[0]}），距对方上次说话约 {gap}："
-                         "下面有具体生活小事或临近事项时再顺口发一句；没有合适话题就输出 [NO_REPLY]，还不说想念、不撒娇。")
+            if is_builtin_rel:
+                lines.append(
+                    f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                    "按你们原本的关系背景和当前阶段的分寸克制开口（保留已有相处底色，不擦掉关系设定，也不越过当前阶段去直白说想念或撒娇）；"
+                    "有真正值得搭一句的念头、伏笔或临近事项时再简短发一句，没有合适话头就直接输出 [NO_REPLY]。"
+                )
+            else:
+                lines.append(f"- 你们还在互相熟悉（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                             "下面有具体值得提的小事或临近事项时再顺口发一句；没有合适话题就输出 [NO_REPLY]，还不说想念、不撒娇。")
             topic = "initial"
 
         if unanswered:
@@ -727,16 +935,20 @@ class ProactiveScheduler:
 
         if class_ok:
             lines.append("- 时机判断：对方打游戏、刷视频、刷手机或平时上课都不算勿扰，照常可以发简短轻松的消息；"
-                         "只有深夜屏幕熄灭很久疑似睡觉，或对方亲口说过正忙/开会/别打扰时才输出 [NO_REPLY]。")
+                         "无论深夜还是白天/上午补觉，只要屏幕连续熄灭数小时（尤其在充电、步数为 0 或对方提过睡懒觉）疑似仍在睡觉，"
+                         "或对方亲口说过正忙/开会/别打扰时，都输出 [NO_REPLY]。")
         else:
-            lines.append("- 时机判断：对方打游戏、刷视频、刷手机不算勿扰；只有深夜疑似睡觉或对方正忙/别打扰时才输出 [NO_REPLY]。")
+            lines.append("- 时机判断：对方打游戏、刷视频、刷手机不算勿扰；"
+                         "无论深夜还是白天/上午补觉，只要屏幕连续熄灭数小时疑似仍在睡觉，或对方正忙/别打扰时，都输出 [NO_REPLY]。")
 
         if story_beat and view.stage != "distance":
             if topic not in ("miss_unanswered", "upcoming_event"):
                 topic = "story_beat"
             if story_beat.get("status") == "seeded":
                 lines.append(
-                    f"- 你心里藏着一点轻伏笔（别直接挑明，只可自然露出一丝停顿或小情绪，不提也正常）：\n  · {story_beat['hook']}"
+                    "- 你心里藏着一点轻伏笔（不要讲前因后果、不要倾诉倒苦水，也别直接挑明，"
+                    "只用你的人设口吻借此刻的一点走神、停顿或轻声搭话自然透出一丝可被察觉的小异样，把追问权留给对方；不提也正常）：\n"
+                    f"  · {story_beat['hook']}"
                 )
             else:
                 lines.append(
@@ -746,7 +958,10 @@ class ProactiveScheduler:
         if life_events:
             if topic not in ("miss_unanswered", "story_beat"):
                 topic = "daily_share" if any(e.get("type") == "violet_daily_event" for e in life_events) else "life_share"
-            lines.append("- 你最近刚发生、还没告诉对方的小事（选一件自然随口提一句，用自己的语气）：")
+            lines.append(
+                "- 背景参考（严禁照抄原句或当成生活流水账汇报！只有真想借它自然搭一句话、带出此刻念头或对对方的在意时才提；"
+                "觉得平淡琐碎就忽略，没合适话头直接输出 [NO_REPLY]）："
+            )
             for ev in life_events:
                 lines.append(f"  · {ev['content']}")
         if upcoming:
@@ -775,9 +990,10 @@ class ProactiveScheduler:
         return "\n".join(lines), topic
 
     def _conversation_state(self, current: datetime | None = None) -> dict[str, Any]:
+        now_dt = _ensure_tz(current) or parse_time(violetdb.now())
         cooling = self.tracker.cooling_topics()
         cooling_ids = {c.get("memory_id") for c in cooling if c.get("memory_id")}
-        upcoming = self._mentionable_upcoming_events(cooling_ids)
+        upcoming = self._mentionable_upcoming_events(cooling_ids, now_dt)
         upcoming_ids = {m["id"] for m in upcoming}
         restricted = [
             {
@@ -797,15 +1013,15 @@ class ProactiveScheduler:
             if m.get("status") == "active" and m["id"] not in cooling_ids
         ]
         allowed += upcoming
-        unanswered = self.unanswered_count(current)
+        unanswered = self.unanswered_count(now_dt)
         return {
             "unanswered_count": unanswered,
             "cold_streak": unanswered,
             "cooling_topics": cooling,
             "restricted_memories": restricted,
             "allowed_memories": allowed,
-            "allowed_life_events": self._shareable_life_events(),
-            "allowed_web_findings": self._shareable_web_findings(),
+            "allowed_life_events": self._shareable_life_events(now_dt),
+            "allowed_web_findings": self._shareable_web_findings(now_dt),
             "avoid_topics": [item["value"] for item in avoid],
         }
 
@@ -816,11 +1032,13 @@ class ProactiveScheduler:
         """2026-11-26: offer at most one fresh active story beat for proactive chat (respects all DND/limits)."""
         try:
             from ai.persona import PersonaCore
+            from ai.story_director import StoryDirector
             from ai.story_store import StoryStore, effective_mode
+            cur_dt = _ensure_tz(current) or now_china()
             core = PersonaCore.load()
             if effective_mode(core) == "off":
                 return None
-            if self.unanswered_count(current) > 0:
+            if self.unanswered_count(cur_dt) > 0:
                 return None
             arc = StoryStore(violetdb).active_arc()
             if not arc or not (arc.get("open_hook") or "").strip():
@@ -828,20 +1046,28 @@ class ProactiveScheduler:
             status = str(arc.get("status") or "")
             turns_engaged = int(arc.get("turns_engaged") or 0)
             if warmth_level is None:
-                _, _, _, warmth_level, _ = self._warmth_profile(current)
+                _, _, _, warmth_level, _ = self._warmth_profile(cur_dt)
             warmth = int(warmth_level or 0)
             if status == "seeded":
-                if warmth == 0:
-                    return None
                 created = parse_time(arc.get("created_at"))
-                cur_dt = current.replace(tzinfo=_zone()) if current.tzinfo is None else current
-                if created is not None and (cur_dt - created) < timedelta(hours=12):
-                    return None
+                revealed = arc.get("revealed_beats") or []
+                if warmth == 0:
+                    if revealed or created is None or (cur_dt - created) < timedelta(hours=6):
+                        return None
+                    if int(arc.get("stage_min") or 0) > 1:
+                        return None
+                    if not StoryDirector(violetdb, core)._stage_allows_advance(arc):
+                        return None
+                else:
+                    min_age = timedelta(hours=6 if not revealed else 12)
+                    if created is not None and (cur_dt - created) < min_age:
+                        return None
             elif turns_engaged < (2 if warmth == 0 else 1):
                 return None
             step_key = f"{status}:{str(arc.get('last_advanced_at') or '')[:16]}"
             if arc.get("proactive_shared_step") == step_key:
                 return None
+            cast = [str(x).strip() for x in ((arc.get("outline") or {}).get("premise_cast") or []) if str(x).strip()]
             return {
                 "id": int(arc["id"]),
                 "step_key": step_key,
@@ -849,12 +1075,13 @@ class ProactiveScheduler:
                 "turns_engaged": turns_engaged,
                 "title": arc.get("title") or "",
                 "hook": str(arc["open_hook"]).strip(),
+                "cast": cast[:6],
             }
         except Exception:                                    # noqa: BLE001
             logger.debug("[ProactiveScheduler] story beat unavailable", exc_info=True)
             return None
 
-    def _shareable_life_events(self) -> list[dict[str, Any]]:
+    def _shareable_life_events(self, current: datetime | None = None) -> list[dict[str, Any]]:
         try:
             from ai.life_store import LifeStore
             from ai.persona import life_config
@@ -866,14 +1093,29 @@ class ProactiveScheduler:
             return []
         if self.tracker.topic_state(LIFE_TOPIC)["unengaged"] >= int(cfg.get("cooling_after_disengaged_shares", 2)):
             return []
+        now_dt = _ensure_tz(current) or parse_time(violetdb.now())
+        min_hours = float(cfg.get("min_hours_between_shares", 18))
+        if min_hours > 0 and now_dt is not None:
+            last_shared = violetdb.fetch_one(
+                "SELECT MAX(shared_with_user_at) AS t FROM life_events WHERE shared_with_user_at IS NOT NULL"
+            )
+            last_at = parse_time(last_shared["t"]) if last_shared and last_shared.get("t") else None
+            if last_at is not None and timedelta(0) <= (now_dt - last_at) < timedelta(hours=min_hours):
+                return []
         result, daily_today = [], []
-        today_iso = violetdb.now()[:10]
-        for event in LifeStore(violetdb).recent_happened(days=float(cfg.get("recent_days", 3))):
+        today_iso = now_dt.date().isoformat() if now_dt is not None else violetdb.now()[:10]
+        now_iso = now_dt.isoformat() if now_dt is not None else None
+        for event in LifeStore(violetdb).recent_happened(days=float(cfg.get("recent_days", 3)), now=now_iso):
+            if event.get("event_type") == "thread_started":
+                continue
             if int(event["share_count"]) >= int(cfg.get("max_shares_per_event", 1)):
                 continue
             if self.tracker.topic_state(life_topic_key(event["id"]))["cooling"]:
                 continue
             if event["source"] == "life_daily":
+                detail = _parse_json_dict(event.get("source_detail"))
+                if detail.get("shareable") is not True:
+                    continue
                 if str(event.get("occurred_at") or "")[:10] == today_iso:
                     daily_today.append({
                         "id": event["id"], "content": event["content"], "occurred_at": event["occurred_at"],
@@ -884,7 +1126,7 @@ class ProactiveScheduler:
                 "id": event["id"], "content": event["content"], "occurred_at": event["occurred_at"],
                 "type": "violet_life_event",
             })
-        _, _, _, _, pace = self._warmth_profile()
+        _, _, _, _, pace = self._warmth_profile(now_dt)
         picked = result[-2:]
         if len(picked) < 2 and daily_today:
             room = min(int(pace.get("max_daily_offers") or 1), 2 - len(picked))
@@ -907,9 +1149,8 @@ class ProactiveScheduler:
         except Exception:                                    # noqa: BLE001
             return []
 
-    def _shareable_web_findings(self) -> list[dict[str, Any]]:
+    def _shareable_web_findings(self, current: datetime | None = None) -> list[dict[str, Any]]:
         try:
-            from ai.memory_model import mentions_topic
             from ai.web.explorer import explore_config
             from ai.web.findings import FindingsStore
             from ai.web.providers import _bigrams
@@ -920,7 +1161,7 @@ class ProactiveScheduler:
         if not cfg.get("enabled", True):
             return []
         store = FindingsStore(violetdb)
-        now = parse_time(violetdb.now())
+        now = _ensure_tz(current) or parse_time(violetdb.now())
         if self.tracker.topic_state(WEB_TOPIC)["unengaged"] >= int(cfg.get("cooling_after_disengaged_shares", 2)):
             return []
         last = violetdb.fetch_one("SELECT MAX(shared_with_user_at) AS t FROM web_findings")
@@ -950,25 +1191,52 @@ class ProactiveScheduler:
                            "type": "web_finding"})
         return result[: int(cfg.get("max_candidates", 1))]
 
-    def _mentionable_upcoming_events(self, cooling_memory_ids: set) -> list[dict[str, Any]]:
+    def _mentionable_upcoming_events(self, cooling_memory_ids: set, current: datetime | None = None) -> list[dict[str, Any]]:
         cfg = self.config.get("event_topics") or {}
         if not cfg.get("enabled", True):
             return []
-        now = parse_time(violetdb.now())
+        now = _ensure_tz(current) or parse_time(violetdb.now())
         horizon = now + timedelta(hours=float(cfg.get("lookahead_hours", 24)))
         fresh_after = now - timedelta(days=float(cfg.get("max_days_since_user_mention", 2)))
+        latest_user_at = parse_iso(self._latest_user_message_at())
+        user_awake_today = (
+            latest_user_at is not None
+            and latest_user_at.date() == now.date()
+            and latest_user_at.hour >= 8
+        )
+        today_iso = now.date().isoformat()
+        all_recent = [
+            row for row in violetdb.list_recent_event_memories(kinds=["event", "background"], include_ended=True, limit=30)
+            if row.get("status") == "active"
+        ]
         result = []
         for m in violetdb.list_recent_event_memories(kinds=["event"], include_ended=False, limit=30):
-            event_time = event_deadline(m.get("event_time"))
+            content = m.get("content") or ""
+            raw_et = str(m.get("event_time") or "").strip()
+            event_time = effective_event_deadline(m.get("event_time"), content)
             raised_by_user = parse_time(m.get("last_user_mention_at")) or parse_time(m.get("created_at"))
             if m.get("progress") != "planned" or not event_time or not (now < event_time <= horizon):
                 continue
+            if raw_et[:10] == today_iso and is_date_only(raw_et) and _PASSIVE_DAY_PLAN_RE.search(content):
+                if user_awake_today or now.hour >= 13:
+                    continue
+                if any(
+                    other["id"] != m["id"]
+                    and (
+                        str(other.get("event_time") or "").strip()[:10] == today_iso
+                        or str(other.get("created_at") or "").strip()[:10] == today_iso
+                    )
+                    and raised_by_user < (parse_time(other.get("created_at")) or now) <= now
+                    and _OUTING_EVENT_RE.search(other.get("content") or "")
+                    for other in all_recent
+                ):
+                    continue
             if raised_by_user < fresh_after or m["id"] in cooling_memory_ids or m.get("status") != "active":
                 continue
             if violetdb.list_topic_mentions(topic_key=memory_topic_key(m["id"]), sources=VIOLET_SOURCES,
                                             since=raised_by_user.isoformat(), limit=1):
                 continue
-            result.append({"id": m["id"], "content": m["content"], "type": "upcoming_event",
+            result.append({"id": m["id"], "content": content, "type": "upcoming_event",
                            "event_time": m["event_time"]})
         return result
 
@@ -1078,9 +1346,9 @@ class ProactiveScheduler:
         if not payload.get("should_send", False):
             violetdb.update_proactive_event(event_id, status="skipped", reason="ChatAgent decided not to send")
             return
-        if kind is not None and self._schedule() is not None:
+        if kind is not None:
             with self._lock:
-                blocked = self._final_check(now_china())
+                blocked = self._final_check(now_china(), event_context=event_context)
             if blocked:
                 logger.info("[ProactiveScheduler] not sent, final check: %s", blocked)
                 violetdb.update_proactive_event(event_id, status="skipped", reason=f"final check: {blocked}"[:500])
@@ -1150,8 +1418,11 @@ class ProactiveScheduler:
                 record_mentions(violetdb, offered_schedule, None, sent_text, event_id)
             offered_story = state.get("offered_story_beat")
             if isinstance(offered_story, dict) and offered_story.get("id") and offered_story.get("step_key"):
-                if (event_context or {}).get("summary_topic") == "story_beat" or touches_topic(
-                    sent_text, offered_story.get("hook") or ""
+                if _story_beat_touched(
+                    sent_text,
+                    offered_story,
+                    offered_life_events=state.get("allowed_life_events") or [],
+                    shared_life_ids=shared_life_ids,
                 ):
                     from ai.story_store import StoryStore
                     StoryStore(violetdb).mark_proactive_shared(int(offered_story["id"]), str(offered_story["step_key"]))
@@ -1197,7 +1468,8 @@ class ProactiveScheduler:
             unanswered=bool(self._unanswered_proactive(current)), user_stated_now=stated,
         )
 
-    def _final_check(self, current: datetime) -> str | None:
+    def _final_check(self, current: datetime, event_context: dict[str, Any] | None = None) -> str | None:
+        current = _ensure_tz(current) or now_china()
         if self._in_quiet_hours(current):
             return "quiet hours"
         pref = self.profile.preferences.effective().get("proactive_chat") or {}
@@ -1206,13 +1478,22 @@ class ProactiveScheduler:
         busy = self._busy_situation()
         if busy is not None:
             return f"the user said they are busy ({busy['value']})"
+        sleeping = self._sleep_gate(current, postpone=True)
+        if sleeping is not None:
+            return sleeping
         gate = self._schedule_gate(current)
         if gate is not None and gate.blocked:
             self._postpone_past(gate)
             return gate.reason()
-        limit = int(self.config.get("daily_message_limit", 3))
-        if pref.get("origin") == "explicit" and pref.get("value") == "less":
-            limit = min(limit, 1)
+        has_priority: bool | None = None
+        if isinstance(event_context, dict):
+            state = event_context.get("conversation_state") or {}
+            has_priority = bool(
+                event_context.get("summary_topic") in ("story_beat", "upcoming_event")
+                or state.get("offered_story_beat")
+                or any(m.get("type") == "upcoming_event" for m in state.get("allowed_memories") or [])
+            )
+        limit = self._effective_daily_limit(current, has_priority_topic=has_priority)
         if self._today_sent_count(current) >= limit:
             return "daily proactive limit reached"
         return None

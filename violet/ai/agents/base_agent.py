@@ -4,6 +4,7 @@ BaseAgent: 所有 agent 的基类，提供通用的工具注册、MCP 管理和 
 
 import asyncio
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -268,6 +269,66 @@ def _record_tool_call(tool_name: str, result_text: str, agent: str) -> None:
 
 TOOLS_USED_UP = ("〔系统提示｜不是对方说的话〕工具已经用够了，这一轮不能再调用工具。按上面已经拿到的结果直接回复；"
                  "没拿到的照实说没拿到。")
+
+_PREFIX_LOCK = threading.Lock()
+_PREFIX_SNAPSHOTS: dict[tuple[str, str], dict[str, Any]] = {}
+_PREFIX_MAX_KEYS = 64
+
+
+def _short_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+
+def _prefix_fingerprint(tools: list[Any] | None, messages: list[Any] | None) -> dict[str, Any]:
+    """Non-PII structural hash fingerprint of (tools, messages[0] sections, message sequence) for cache diagnostics."""
+    tools_fp: list[tuple[str, str]] = []
+    for t in tools or []:
+        if isinstance(t, dict):
+            name = str((t.get("function") or {}).get("name") or "")
+            tools_fp.append((name, _short_hash(json.dumps(t, sort_keys=True, ensure_ascii=False, default=str))))
+        else:
+            tools_fp.append(("", _short_hash(str(t))))
+    sys_sections: list[tuple[int, str]] = []
+    msgs_fp: list[tuple[str, str]] = []
+    for idx, m in enumerate((messages or [])[:64]):
+        if isinstance(m, dict):
+            role = str(m.get("role") or "")
+            if idx == 0 and role == "system" and isinstance(m.get("content"), str):
+                for block in m["content"].split("\n\n"):
+                    sys_sections.append((len(block), _short_hash(block)))
+            msgs_fp.append((role, _short_hash(json.dumps(m, sort_keys=True, ensure_ascii=False, default=str))))
+        else:
+            msgs_fp.append(("", _short_hash(str(m))))
+    return {"tools": tools_fp, "sys": sys_sections, "msgs": msgs_fp}
+
+
+def _prefix_divergence(prev: dict[str, Any], curr: dict[str, Any]) -> str:
+    """Return a concise, PII-free description of the earliest diverging prefix element between two warm calls."""
+    pt, ct = prev.get("tools") or [], curr.get("tools") or []
+    for i in range(max(len(pt), len(ct))):
+        if i >= len(pt):
+            return f"tools[{i}] added:{ct[i][0]} (count {len(pt)}->{len(ct)})"
+        if i >= len(ct):
+            return f"tools[{i}] removed:{pt[i][0]} (count {len(pt)}->{len(ct)})"
+        if pt[i] != ct[i]:
+            return f"tools[{i}] {pt[i][0]}->{ct[i][0]} (count {len(pt)}->{len(ct)})"
+    ps, cs = prev.get("sys") or [], curr.get("sys") or []
+    for i in range(max(len(ps), len(cs))):
+        if i >= len(ps):
+            return f"messages[0].section[{i}] added (len={cs[i][0]}, sections {len(ps)}->{len(cs)})"
+        if i >= len(cs):
+            return f"messages[0].section[{i}] removed (len={ps[i][0]}, sections {len(ps)}->{len(cs)})"
+        if ps[i] != cs[i]:
+            return f"messages[0].section[{i}] changed (len {ps[i][0]}->{cs[i][0]}, sections {len(ps)}->{len(cs)})"
+    pm, cm = prev.get("msgs") or [], curr.get("msgs") or []
+    # Ignore the last message of prev (per-turn user message) when comparing shared dialogue prefix
+    shared_limit = max(0, len(pm) - 1)
+    for k in range(1, shared_limit):
+        if k >= len(cm):
+            return f"messages[{k}] truncated (msgs {len(pm)}->{len(cm)})"
+        if pm[k] != cm[k]:
+            return f"messages[{k}] role={pm[k][0]}->{cm[k][0]} (msgs {len(pm)}->{len(cm)})"
+    return "prefix_identical (provider/relay miss)"
 
 
 class BaseAgent:
@@ -565,20 +626,41 @@ class BaseAgent:
             raise
         record("model", True, agent=self._usage_agent_name())
         from ai import usage as usage_ledger
-        usage_ledger.record(self._usage_agent_name(), getattr(completion, "model", None) or kwargs.get("model"),
-                            getattr(completion, "usage", None))
+        resolved_model = getattr(completion, "model", None) or kwargs.get("model")
+        usage = getattr(completion, "usage", None)
+        usage_ledger.record(self._usage_agent_name(), resolved_model, usage)
+        divergence: str | None = None
+        cache_stat: str | None = None
+        prompt_toks, _comp_toks, cached_toks = usage_ledger.numbers(usage) if usage is not None else (0, 0, 0)
+        cache_key = self._cache_key()
+        snap_key = (cache_key, str(resolved_model or ""))
+        curr_fp = _prefix_fingerprint(kwargs.get("tools"), kwargs.get("messages"))
+        with _PREFIX_LOCK:
+            prev_fp = _PREFIX_SNAPSHOTS.get(snap_key)
+            _PREFIX_SNAPSHOTS[snap_key] = curr_fp
+            if len(_PREFIX_SNAPSHOTS) > _PREFIX_MAX_KEYS:
+                _PREFIX_SNAPSHOTS.pop(next(iter(_PREFIX_SNAPSHOTS)))
+        if prompt_toks > 0:
+            cache_stat = f"{cached_toks}/{prompt_toks}"
+            if prev_fp is not None and (cached_toks / prompt_toks) < 0.5:
+                divergence = _prefix_divergence(prev_fp, curr_fp)
+                logger.info(
+                    "[%s] low prompt cache hit on warm key %s (%d/%d = %.1f%%): %s",
+                    self._usage_agent_name(), cache_key, cached_toks, prompt_toks,
+                    (cached_toks / prompt_toks) * 100.0, divergence,
+                )
         if trace.enabled():
-            usage = getattr(completion, "usage", None)
             calls = []
             try:
                 calls = [c.function.name for c in (completion.choices[0].message.tool_calls or [])]
             except (AttributeError, IndexError, TypeError):
                 pass
             thinking = usage_ledger.reasoning_tokens(usage)
-            trace.step("模型调用", agent=self._usage_agent_name(), 模型=getattr(completion, "model", None) or kwargs.get("model"),
+            trace.step("模型调用", agent=self._usage_agent_name(), 模型=resolved_model,
                        给的工具=offered or None, tool_choice=kwargs.get("tool_choice"),
                        耗时毫秒=int((time.monotonic() - started) * 1000),
-                       tokens=getattr(usage, "total_tokens", None), 思考tokens=thinking or None,
+                       tokens=getattr(usage, "total_tokens", None), 缓存=cache_stat,
+                       前缀分叉=divergence, 思考tokens=thinking or None,
                        要调用=calls or None, 结果="ok")
         return completion
 
@@ -701,12 +783,15 @@ class BaseAgent:
                     extras = guard.result_extras() if hasattr(guard, "result_extras") else {}
                     has_media = bool(extras.get("image_asset_ids"))
                     failed = ((not cleaned_content.strip()) and (not has_media)) or _is_safety_finish(finish_reason)
+                    mcp_perms = {n: mcp_bridge.tool_to_session[n].permission
+                                 for n in called if n in mcp_bridge.tool_to_session}
                     return {
                         "content": cleaned_content,
                         "messages": chat_history,
                         "raw": completion.model_dump() if hasattr(completion, "model_dump") else {},
                         "mcp_unavailable": list(mcp_bridge.unavailable),
                         "tools_called": list(called),
+                        "mcp_permissions": mcp_perms,
                         "failed": failed,
                         "finish_reason": finish_reason,
                         "web_finding_ids": list(getattr(guard, "finding_ids", []) or []),
@@ -816,12 +901,15 @@ class BaseAgent:
             extras = guard.result_extras() if hasattr(guard, "result_extras") else {}
             has_media = bool(extras.get("image_asset_ids"))
             failed = ((not cleaned_content.strip()) and (not has_media)) or _is_safety_finish(finish_reason)
+            mcp_perms = {n: mcp_bridge.tool_to_session[n].permission
+                         for n in called if n in mcp_bridge.tool_to_session}
             return {
                 "content": cleaned_content,
                 "messages": chat_history,
                 "raw": completion.model_dump() if hasattr(completion, "model_dump") else {},
                 "mcp_unavailable": list(mcp_bridge.unavailable),
                 "tools_called": list(called),
+                "mcp_permissions": mcp_perms,
                 "max_rounds_reached": True,
                 "failed": failed,
                 "finish_reason": finish_reason,

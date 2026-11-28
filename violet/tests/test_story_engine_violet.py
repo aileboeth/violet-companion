@@ -361,6 +361,7 @@ def test_story_control_api_and_sandbox_story_preview(violetdb, tmp_path, monkeyp
     register_persona_routes(app, violetdb)
     client = app.test_client()
     monkeypatch.setenv("CHAT_LLM_MODEL", "")  # test fast deterministic seed fallback for API routes
+    monkeypatch.setenv("MEMORY_LLM_MODEL", "")
 
     # 1. Start new arc -> default GET hides spoiler
     r_new = client.post("/api/persona/story/new", json={})
@@ -757,6 +758,7 @@ def test_story_director_tick_guards_unengaged_and_advance_no_canon_fabrication(v
 
     # 3. Offline fallback advance also keeps canon_beats unpolluted
     monkeypatch.setenv("CHAT_LLM_MODEL", "")
+    monkeypatch.setenv("MEMORY_LLM_MODEL", "")
     adv_off = director.advance_arc(arc["id"], force=True, now_iso=(t0 + timedelta(hours=13)).isoformat())
     assert adv_off["outcome"] == "advanced" and adv_off["status"] == "climax"
     assert adv_off["arc"]["canon_beats"] == []

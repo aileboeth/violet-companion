@@ -13,6 +13,7 @@ life events, her persona changes, the social impressions). The chat history stay
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -391,7 +392,9 @@ def persona_data(channel: str | None = None) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    return enrich_builtin_story_fields(data, channel)
 
 
 def own_relation(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -612,17 +615,63 @@ def template_key(channel: str | None = None) -> str:
     return str(current().get("template") or "violet")
 
 
-def enrich_builtin_story_fields(data: dict[str, Any], channel: str | None = None) -> dict[str, Any]:
-    """Backfill new story fields (origin / story_seeds / story_ceiling) for legacy copies of built-in templates.
+# Canonical SHA256 hashes of v0.7.82 shipped template copies (full file & daily blocks) so existing installs
+# automatically receive safe upgrades for unmodified copies while preserving custom user edits verbatim.
+_LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
+    "quiet": frozenset({"ae952f0cc6c09a618c2e469d237450c35ae7975a46b85a3ff861cca24b170d7f"}),
+    "stepsister": frozenset({"d80f376e6705589bb9ef957b1897aa230c186c2c5c3f55c92706b0ded970a552"}),
+    "childhood": frozenset({"40719e99f1a8b2a1f301f0dac3fc20772c6d0351d99def1dfcf944b1286ae9ec"}),
+    "junior": frozenset({"4c904ec92a9898b4e52cc1aa77471162b3a013580ca2e2055012a6d42055800d"}),
+    "violet": frozenset({"63df21b0ec09cc30c4778f7c6328a5dc981a7721ef4bd96ef3196b53ac737127"}),
+    "calm": frozenset({"3aea0bcb4d1fcc6c00d7d5d05151357ac81ef3321838ed182165aba1cf10bd4f"}),
+    "gentle": frozenset({"22c974750c800c3b3c4d8b34ee954c4cf26686de1af819cba4927f7610b526d7"}),
+    "genki": frozenset({"21163f7c8b1fc7fd2b70abc18641853f23dcb63eeba58a1ebb300b2cbc488c73"}),
+}
+_LEGACY_SHIPPED_DAILY_SHA256: dict[str, frozenset[str]] = {
+    "quiet": frozenset({"974a619891d5edb381f958e1741e2cb743664ef2aaa1a291db95289f40c9f0d9"}),
+    "stepsister": frozenset({"fc325e38548b1b931c8296e231d3bdab8d9d8c3d2b01ebf1e43a53a4b568b94b"}),
+    "childhood": frozenset({"9808f3936aaa2f546c5fb31c18762a85f49c7bf87012bd8190aa50801e24677d"}),
+    "junior": frozenset({"bc8e07786732482888ea8bad94c54ab47e75124e124b6b50d3bc8fc9e01a9625"}),
+}
+_BACKFILL_FIELDS = (
+    "origin",
+    "story_seeds",
+    "story_ceiling",
+    "life_interests",
+    "daily_quiet_probability",
+    "daily",
+)
 
-    Never overwrites fields already present in ``data`` and never touches custom / blank / ai personas.
+
+def _canonical_sha256(obj: Any, *, old_name: str = "", new_name: str = "") -> str:
+    raw = json.dumps(obj, ensure_ascii=False)
+    if old_name and new_name and old_name != new_name:
+        obj = json.loads(raw.replace(old_name, new_name))
+    canonical = json.dumps(obj, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _copy_with_rename(val: Any, *, shipped_name: str, cur_name: str) -> Any:
+    raw = json.dumps(val, ensure_ascii=False)
+    if shipped_name and cur_name and shipped_name != cur_name:
+        raw = raw.replace(shipped_name, cur_name)
+    return json.loads(raw)
+
+
+def enrich_builtin_story_fields(data: dict[str, Any], channel: str | None = None) -> dict[str, Any]:
+    """Backfill new story/life fields and safely upgrade unmodified legacy copies of built-in templates.
+
+    - Exact unmodified legacy copies (matching known shipped SHA256 hashes, even if renamed) refresh cleanly to the
+      latest shipped template while keeping the user's chosen name.
+    - Partially customized copies keep every user edit verbatim: missing fields (`origin`, `story_seeds`,
+      `story_ceiling`, `life_interests`, `daily_quiet_probability`, `daily`) are backfilled, and an unmodified legacy
+      `daily` block is upgraded while any customized `daily` block is never overwritten.
+    - Never touches custom / blank / ai / whole-prompt personas.
     """
     if not isinstance(data, dict) or data.get("blank") or data.get("kind") == "ai" or data.get("prompt_text"):
         return data
     key = template_key(channel)
     if not key or key in ("custom", "blank", "ai"):
-        return data
-    if "origin" in data and "story_seeds" in data:
         return data
     tpl_path = TEMPLATE_DIR / f"{key}.json"
     if not tpl_path.is_file():
@@ -633,16 +682,28 @@ def enrich_builtin_story_fields(data: dict[str, Any], channel: str | None = None
         return data
     if not isinstance(shipped, dict):
         return data
-    out = dict(data)
+    if (
+        str(data.get("version") or "") == str(shipped.get("version") or "")
+        and all(f in data for f in _BACKFILL_FIELDS if f in shipped)
+    ):
+        return data
     shipped_name = str((shipped.get("identity") or {}).get("name") or "")
     cur_name = str((data.get("identity") or {}).get("name") or "")
-    rename = bool(shipped_name and cur_name and shipped_name != cur_name)
-    for field in ("origin", "story_seeds", "story_ceiling"):
+    legacy_files = _LEGACY_SHIPPED_FILE_SHA256.get(key)
+    if legacy_files and _canonical_sha256(data, old_name=cur_name, new_name=shipped_name) in legacy_files:
+        return _copy_with_rename(shipped, shipped_name=shipped_name, cur_name=cur_name)
+    out = dict(data)
+    for field in _BACKFILL_FIELDS:
         if field not in out and field in shipped:
-            val = shipped[field]
-            if rename:
-                val = json.loads(json.dumps(val, ensure_ascii=False).replace(shipped_name, cur_name))
-            out[field] = val
+            out[field] = _copy_with_rename(shipped[field], shipped_name=shipped_name, cur_name=cur_name)
+    legacy_dailies = _LEGACY_SHIPPED_DAILY_SHA256.get(key)
+    if (
+        legacy_dailies
+        and "daily" in out
+        and "daily" in shipped
+        and _canonical_sha256(out["daily"], old_name=cur_name, new_name=shipped_name) in legacy_dailies
+    ):
+        out["daily"] = _copy_with_rename(shipped["daily"], shipped_name=shipped_name, cur_name=cur_name)
     return out
 
 

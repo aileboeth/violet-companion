@@ -1309,6 +1309,48 @@ class VioletRuntime:
     def _worker_main(self) -> None:
         self._worker_loop(self.turn_queue)
 
+    def _coalesce_queued_turn(self, q: "queue.Queue[Turn]", first: Turn) -> Turn:
+        """2026-11-28 (v0.7.83): coalesce additional waiting turns in ``q`` for the same (channel, peer)
+        into ``first`` without reordering turns belonging to other conversations."""
+        conv = (first.channel or "wechat", first.peer_id or "")
+        merged: list[Turn] = []
+        with q.mutex:
+            remaining: list[Turn] = []
+            while q.queue:
+                item = q.queue.popleft()
+                if (item.channel or "wechat", item.peer_id or "") == conv:
+                    merged.append(item)
+                    q.unfinished_tasks = max(0, q.unfinished_tasks - 1)
+                else:
+                    remaining.append(item)
+            q.queue.extend(remaining)
+            if merged:
+                if q.unfinished_tasks == 0:
+                    q.all_tasks_done.notify_all()
+                q.not_full.notify_all()
+        if not merged:
+            return first
+        inbound_ids = list(first.inbound_ids)
+        texts = list(first.texts)
+        received_at = first.received_at
+        origin = first.origin
+        for extra in merged:
+            inbound_ids.extend(extra.inbound_ids)
+            texts.extend(extra.texts)
+            if extra.received_at and (not received_at or extra.received_at > received_at):
+                received_at = extra.received_at
+            if extra.origin == "live":
+                origin = "live"
+        return Turn(
+            inbound_ids=inbound_ids,
+            texts=texts,
+            received_at=received_at,
+            origin=origin,
+            turn_id=first.turn_id,
+            channel=first.channel,
+            peer_id=first.peer_id,
+        )
+
     def _worker_loop(self, q: "queue.Queue[Turn]") -> None:
         while not self._stop.is_set():
             try:
@@ -1316,6 +1358,7 @@ class VioletRuntime:
             except queue.Empty:
                 continue
             try:
+                turn = self._coalesce_queued_turn(q, turn)
                 self.process_turn(turn)
             except Exception:
                 logger.exception("turn %s crashed the worker iteration", turn.turn_id)
@@ -1371,6 +1414,8 @@ class VioletRuntime:
         sent_texts: list[str] = []
         report = None
         memory_job = False
+        superseded = False
+        message_id = None
         from ai.channels.context import channel_scope
         with self.scope_lock():
             try:
@@ -1382,11 +1427,11 @@ class VioletRuntime:
                 logger.exception("pipeline failed for turn %s", turn.turn_id)
                 error = f"pipeline: {exc.__class__.__name__}: {exc}"[:500]
             finally:
-                # Always persist the user's words once, whatever happened above.
-                message_id = None
+                # Always persist the user's words once with monotonic created_at, whatever happened above.
                 try:
                     message_id = self.db.add_user_message("text", combined, created_at=turn.received_at,
-                                                          channel=conversation[0], peer_id=conversation[1])
+                                                          channel=conversation[0], peer_id=conversation[1],
+                                                          monotonic=True)
                     self.db.update_inbound_messages(turn.inbound_ids, stored_message_id=message_id)
                     if pipeline is not None and pipeline.get("tool_notes") and not testing:
                         self.db.set_message_tool_notes(message_id, pipeline["tool_notes"])     # 2026-11-11 (audit A1)
@@ -1397,17 +1442,6 @@ class VioletRuntime:
                         logger.exception("could not link images of turn %s", turn.turn_id)
                 except Exception:
                     logger.exception("could not store user message for turn %s", turn.turn_id)
-                # Queue memory consolidation (runs after the reply is sent).
-                from ai.memory_model import nothing_to_remember
-                empty = nothing_to_remember(combined)          # 2026-11-02: a sticker / "哈哈" alone: nothing to keep
-                if empty and self.memory_worker is not None and not testing:
-                    from ai import pipeline_state as _ps
-                    _ps.turn_node(turn.turn_id, "Memory", "skipped", note="这一轮只有表情、拍一拍或语气词，没有要记的")
-                if self.memory_worker is not None and not testing and not empty:
-                    try:
-                        memory_job = self.memory_worker.enqueue(turn.turn_id, combined, message_id) is not None
-                    except Exception:
-                        logger.exception("could not queue memory job for turn %s", turn.turn_id)
 
             if pipeline is not None and pipeline.get("errors"):
                 error = "; ".join(f"{k}: {v}" for k, v in pipeline["errors"].items())[:500]
@@ -1421,6 +1455,7 @@ class VioletRuntime:
                                                                                pipeline):
                 # 2026-11-02 (user: 牛头不对马嘴): new words came while she was writing -- this answer to the older
                 # ones is not sent; the next turn answers everything (these words are in its history already)
+                superseded = True
                 self._bump("replies_superseded")
                 trace.step("回复作废", 原因="她写回复的时候你又发了新消息，合在下一轮一起回")
             elif chat_failed:
@@ -1463,6 +1498,30 @@ class VioletRuntime:
                             f"empty model response (finish_reason={finish_reason})" if finish_reason else "empty reply"
                         ))[:500]
                     report, sent_texts, error = self._send_fallback(sender, turn, error)
+
+            # 2026-11-28 (v0.7.83): defer memory_worker.enqueue() until AFTER _superseded() check so
+            # superseded turns never enqueue orphan assistant_reply=None memory jobs; fold their text into
+            # the next non-superseded turn's memory job instead.
+            stashed = self.__dict__.setdefault("_superseded_texts", {})
+            if superseded:
+                if combined and not testing:
+                    stashed.setdefault(conversation, []).append(combined)
+                if self.memory_worker is not None and not testing:
+                    from ai import pipeline_state as _ps
+                    _ps.turn_node(turn.turn_id, "Memory", "skipped", note="本轮被新消息合并，下一轮一并整理记忆")
+            else:
+                prior_texts = stashed.pop(conversation, [])
+                mem_user_text = "\n".join([*prior_texts, combined]) if prior_texts else combined
+                from ai.memory_model import nothing_to_remember
+                empty = nothing_to_remember(mem_user_text)  # 2026-11-02: a sticker / "哈哈" alone: nothing to keep
+                if empty and self.memory_worker is not None and not testing:
+                    from ai import pipeline_state as _ps
+                    _ps.turn_node(turn.turn_id, "Memory", "skipped", note="这一轮只有表情、拍一拍或语气词，没有要记的")
+                if self.memory_worker is not None and not testing and not empty:
+                    try:
+                        memory_job = self.memory_worker.enqueue(turn.turn_id, mem_user_text, message_id) is not None
+                    except Exception:
+                        logger.exception("could not queue memory job for turn %s", turn.turn_id)
         self.db.update_inbound_messages(turn.inbound_ids, status=status, error=error)
         trace.step("这一轮结束", 结果=status, 错误=error, 回复=trace.text("\n".join(sent_texts)) if sent_texts else "没有发出回复",
                    记忆整理="已排队" if memory_job else None)
@@ -1491,17 +1550,94 @@ class VioletRuntime:
         self._bump("turns_processed")
         return status
 
+    MUTATING_TOOLS = frozenset({
+        "set_reminder",
+        "cancel_reminder",
+        "create_image",
+        "edit_image",
+        "save_sticker",
+        "qq_recall",
+        "qq_like",
+        "remember_meme",
+    })
+    READ_ONLY_TOOLS = frozenset({
+        "query_memory",
+        "find_stickers",
+        "web_search",
+        "fetch_url",
+        "look_up_meme",
+        "note_feeling",
+        "look_at_image",
+    })
+
+    @classmethod
+    def _is_mutating_tool(cls, name: str, mcp_permissions: dict[str, str]) -> bool:
+        if not name:
+            return True                               # unnamed synthetic tool message: fail-safe, do not drop
+        if name in cls.MUTATING_TOOLS:
+            return True
+        if name in cls.READ_ONLY_TOOLS:
+            return False
+        if "__" in name:
+            perm = mcp_permissions.get(name)
+            if perm is not None:
+                return perm != "read"
+            if name.startswith(("violet-web__", "violet-schedule__")):
+                return False
+            server_name, _, orig = name.partition("__")
+            try:
+                from ai.mcp import classify_tool_permission
+                classified = classify_tool_permission(
+                    {"name": server_name, "transport": "streamable_http"},
+                    orig,
+                    server_name=server_name,
+                )
+                return classified != "read"
+            except Exception:                         # noqa: BLE001
+                return True
+        return True
+
+    @classmethod
+    def _has_side_effect_tools(cls, pipeline: dict[str, Any]) -> bool:
+        if pipeline.get("actions"):
+            return True
+        chat = pipeline.get("chat") or {}
+        if chat.get("image_asset_ids"):
+            return True
+        mcp_permissions = {
+            **(pipeline.get("mcp_permissions") or {}),
+            **(chat.get("mcp_permissions") or {}),
+        }
+        messages = chat.get("messages") or []
+        call_id_to_name: dict[str, str] = {}
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") == "assistant":
+                for tc in m.get("tool_calls") or []:
+                    if isinstance(tc, dict):
+                        cid = tc.get("id")
+                        fn_name = ((tc.get("function") or {}).get("name") or "").strip()
+                        if cid and fn_name:
+                            call_id_to_name[str(cid)] = fn_name
+        seen_names: list[str] = []
+        for n in chat.get("tools_called") or []:
+            if isinstance(n, str) and n:
+                seen_names.append(n)
+        for m in messages:
+            if isinstance(m, dict) and m.get("role") == "tool":
+                name = str(m.get("name") or call_id_to_name.get(str(m.get("tool_call_id") or ""), "") or "").strip()
+                seen_names.append(name)
+        return any(cls._is_mutating_tool(n, mcp_permissions) for n in seen_names)
+
     def _superseded(self, turn: Turn, conversation: tuple[str, str], pipeline: dict[str, Any]) -> bool:
         """New messages of the same conversation are waiting (in the debounce buffer or the queue) and this reply did
-        nothing but talk: drop it and let the next turn answer both. Never twice in a row (someone who keeps typing
-        still gets an answer), never after a tool did something (a reminder set, an image drawn)."""
+        nothing side-effecting: drop it and let the next turn answer both. Never twice in a row (someone who keeps
+        typing still gets an answer), never after a side-effecting tool did something (reminder, image, write MCP)."""
         dropped = self.__dict__.setdefault("_superseded_once", {})
         if not env_bool("VIOLET_REPLY_RECHECK", True) or turn.origin != "live":
             return False
         if dropped.pop(conversation, False):
             return False
-        chat = pipeline.get("chat") or {}
-        if pipeline.get("actions") or any((m or {}).get("role") == "tool" for m in chat.get("messages") or []):
+        if self._has_side_effect_tools(pipeline):
             return False
         newer = self._has_newer(conversation)
         if newer:
@@ -1559,7 +1695,7 @@ class VioletRuntime:
             outcome = str(exc)
         try:
             self.db.add_user_message("text", combined, created_at=turn.received_at, channel=conversation[0],
-                                     peer_id=conversation[1])
+                                     peer_id=conversation[1], monotonic=True)
             sender.send_messages(self.voiced(outcome), origin="reply", turn_id=turn.turn_id)
         except Exception:
             logger.exception("approval answer of turn %s not sent", turn.turn_id)

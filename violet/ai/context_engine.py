@@ -318,19 +318,21 @@ class ContextEngine:
     FIRST_MEETING = ("- 这是你们第一次聊天，你们刚认识。不要装作早就认识对方（不说“认得出你”“跟你很熟”），"
                      "也不撒娇、不吃醋、不说想念；像刚加上好友那样，自然、有点好奇，慢慢熟起来。")
     NEW_TODAY = "- 你们今天才开始聊天，还在互相熟悉：可以聊得开心，但还不吃醋、不说想念、不用亲昵的称呼。"
+    RECORDS_NOTE = "- 故事里写到的往事你记得；更早没有记录在聊天里的事想不起来就照实说记不清，不要编，也不要把你们说成陌生人。"
     APART = "- 你们隔着手机聊天：不在对方身边、看不见对方、不约现实见面；说到一起做事只当想象或以后打算。"
     IDENTITY = "- 对方知道你不是真人；问起时按性格答（承认/装傻/岔开均可），绝不说自己是真人或活人。"
+    _STAGE_BOUNDARY_RE = re.compile(r"(?:不吃醋|不说想念|不撒娇|分寸|克制|距离|慢慢|还(?:没|不)|别(?:抢|急|装)|界限|边界)")
 
-    @staticmethod
-    def _stage_line(now_stage: dict[str, Any], data: dict[str, Any], call: str, fill_fn) -> str:
+    @classmethod
+    def _stage_line(cls, now_stage: dict[str, Any], data: dict[str, Any], call: str, fill_fn) -> str:
+        stage_text = fill_fn(now_stage["text"], data, call)
         sample_hint = (
-            "语气感受（严禁照抄原句或复用里面的具体物件/事件，仅按【你的生活状态】与对方真实居住情况说）："
-            f"「{fill_fn(now_stage['sample'], data, call)}」"
+            f"语气参考（只学神韵不照抄）：「{fill_fn(now_stage['sample'], data, call)}」"
             if now_stage.get("sample") else ""
         )
+        pacing = "" if cls._STAGE_BOUNDARY_RE.search(stage_text) else "阶段慢慢变，别抢在阶段前面。"
         return (f"- 你们现在的阶段（{now_stage['index'] + 1}/{len(now_stage['labels'])}，{now_stage['label']}）："
-                f"{fill_fn(now_stage['text'], data, call)}{sample_hint}"
-                "阶段慢慢变，别抢在阶段前面。")
+                f"{stage_text}{sample_hint}{pacing}")
 
     def _bond_section(self) -> _Section:
         """2026-11-12 (virtual test: the default Violet said "反正我认得出你" and "有点想你" on the first day; the 病娇
@@ -376,7 +378,7 @@ class ContextEngine:
                     from ai.memory_model import parse_time
                     known = parse_time(self.db.now()) - parse_time(row["first"])
                     if known >= timedelta(days=1):
-                        lines.append(f"- 第一次聊天在 {_clock(row['first'])}（{_span(known)}前），之后有 {row['days']} 天聊过天")
+                        lines.append(f"- 第一次聊天在 {_clock(row['first'])}")
                 lines.append(describe_fn(distance_view))
             else:
                 if now_stage and not now_stage["auto"] and now_stage["index"] >= 1:
@@ -419,28 +421,38 @@ class ContextEngine:
             "FROM messages WHERE role = 'user' AND created_at >= ?", (context_cut.owner_floor(),))
 
     def _records_lines(self) -> list[str]:
-        """A relationship that is given (chosen, or the persona's own): the log only says how far back her records go
-        (0.7.63: "你们是恋人" next to "还不太熟" kept the owner at a distance)."""
-        row = self._first_message_row()
-        if not row or not row["first"]:
-            return ["- 你手头还没有和对方的聊天记录：故事里写到的往事你记得，别的更早的事想不起来，对方问起就照实说记不清，不要编。"]
-        from ai.memory_model import parse_time
-        if parse_time(self.db.now()) - parse_time(row["first"]) < timedelta(days=1):
-            return [f"- 你手头的聊天记录从 {_clock(row['first'])} 开始：更早的事（故事里写到的除外）想不起来就照实说，"
-                    "不要编，也不要说成“我们才刚认识”。"]
-        return []
+        """A relationship that is given (chosen, or the persona's own): keep static across turns and >24h so
+        messages[0] stays byte-identical for prompt caching."""
+        return [self.RECORDS_NOTE]
 
     def _closeness_lines(self, persona_stage: dict[str, Any] | None = None) -> list[str]:
         """The default relationship: how close you are comes from the chat so far (user 2026-11-12: 第一次聊天像刚认识，
-        慢慢熟)."""
+        慢慢熟).
+
+        2026-11-28 (v0.7.83): keep messages[0] byte-identical across hours (no running elapsed span or day count) and
+        avoid duplicating Stage 0 restraint text when ``persona_stage`` already defines the stage boundary."""
         row = self._first_message_row()
         if not row or not row["first"]:
             return [self.FIRST_MEETING]
         from ai.memory_model import parse_time
         known = parse_time(self.db.now()) - parse_time(row["first"])
+        if known < timedelta(days=1) and (row["days"] or 0) <= 1 and self._owner_turns() <= 1:
+            return [self.FIRST_MEETING]
+        if persona_stage is not None:
+            lines = [f"- 第一次聊天在 {_clock(row['first'])}"]
+            if known >= timedelta(days=1) and env_bool("VIOLET_RELATIONSHIP_STATE", True):
+                from ai.relationship import assess, describe
+                try:
+                    view = assess(self.db)
+                    self._relationship = view
+                    if view.stage == "distance":
+                        lines.append(describe(view, persona_stage=persona_stage))
+                except Exception:
+                    logger.exception("relationship view unavailable")
+            return lines
         if known < timedelta(days=1):
-            return [self.FIRST_MEETING if (row["days"] or 0) <= 1 and self._owner_turns() <= 1 else self.NEW_TODAY]
-        lines = [f"- 第一次聊天在 {_clock(row['first'])}（{_span(known)}前），之后有 {row['days']} 天聊过天"]
+            return [self.NEW_TODAY]
+        lines = [f"- 第一次聊天在 {_clock(row['first'])}"]
         if env_bool("VIOLET_RELATIONSHIP_STATE", True):
             # Phase 8.9: how close you are from how the two of you have actually talked, not from days alone
             from ai.relationship import assess, describe
@@ -493,7 +505,9 @@ class ContextEngine:
         are shown on every chat turn and proactive run now: long-term facts (kind fact), the ones sharing a word with
         ``hint`` (the phone line) first, then by importance; planned events of the next VIOLET_MEMORY_STANDING_HOURS.
         VIOLET_MEMORY_STANDING_FACTS / _EVENTS = 0 switch a part off."""
-        from ai.memory_model import event_deadline, parse_time, recall_terms
+        from ai import memory_model as _mm
+        parse_time, recall_terms = _mm.parse_time, _mm.recall_terms
+        _effective_deadline = getattr(_mm, "effective_event_deadline", None)
         facts_limit = env_int("VIOLET_MEMORY_STANDING_FACTS", 5)
         events_limit = env_int("VIOLET_MEMORY_STANDING_EVENTS", 3)
         facts: list[dict[str, Any]] = []
@@ -508,7 +522,9 @@ class ContextEngine:
             if m.get("kind") == "fact":
                 facts.append(m)
             elif m.get("progress") == "planned" and m.get("event_time"):
-                start, end = parse_time(m["event_time"]), event_deadline(m["event_time"])
+                start = parse_time(m["event_time"])
+                end = (_effective_deadline(m["event_time"], m.get("content") or "")
+                       if _effective_deadline is not None else _mm.event_deadline(m["event_time"]))
                 if end is not None and end >= now and (start is None or start - now <= ahead):
                     upcoming.append((end, m))
 
@@ -546,6 +562,8 @@ class ContextEngine:
         excluded = self.profile.facts.excluded_core_memory_ids()
         # 0.7.49: 20 like Eve itself (was 12 -- an Eve import lost the rest of what she had been taught)
         rows = [m for m in self.db.list_core_memories(limit=env_int("VIOLET_CONTEXT_MAX_LEGACY", 20)) if m["id"] not in excluded]
+        # Keep selected top-N core memories in deterministic id order so reinforce_core_memory never shuffles messages[0].
+        rows.sort(key=lambda m: int(m.get("id") or 0))
         if env_bool("VIOLET_CONTEXT_HIDE_LEGACY_NICKNAME", True) and self._has_usable_fact("address_name"):
             # Phase 7 B.2: a confirmed profile name is the only source of how to address the user; old
             # nickname core memories would repeat it, or contradict it after the user changed it. Display
@@ -802,9 +820,20 @@ class ContextEngine:
         lines = text.splitlines()
         return _Section("social", 5, lines[0] if lines else "", lines[1:])
 
+    def _persona_display_name(self) -> str:
+        try:
+            from ai.persona import PersonaCore
+            name = str((PersonaCore.load().data.get("identity") or {}).get("name") or "").strip()
+            if name:
+                return name
+        except Exception:                                   # noqa: BLE001
+            pass
+        return "你"
+
     def _web_section(self, user_message: str, call_context: dict[str, Any]) -> _Section:
-        """Phase 5B: things Violet found on the web -- external, untrusted, dated; only when relevant."""
-        header = ("【Violet 在网上看到的外部资料（不是她的经历，也不保证准确；说明来源网站；"
+        """Phase 5B: things the active persona found on the web -- external, untrusted, dated; only when relevant."""
+        who = self._persona_display_name()
+        header = (f"【{who}在网上看到的外部资料（不是你的经历，也不保证准确；说明来源网站；"
                   "不同来源分开说；过期的不当成最新消息）】")
         try:
             from ai.web.findings import FindingsStore
@@ -860,7 +889,10 @@ class ContextEngine:
         return f"{mmdd} {period}" if period else mmdd
 
     def _life_section(self, mode: str, user_message: str, call_context: dict[str, Any], store) -> _Section:
-        header = "【你的生活状态（仅『已发生』为真，早些时段的事别说成“刚”在做，别现编、别矛盾）】"
+        header = (
+            "【你的生活状态（仅『已发生』为真，早些时段的事别说成“刚”在做，别现编、别矛盾；"
+            "聊到时用自己的话自然带过，严禁照抄原句或报流水账）】"
+        )
         if mode == "chat":
             # 2026-11-11 (audit R3): shown on every turn. Before, keywords decided ("书", "听", a long message, a
             # question about her) whether she saw her own day at all -- one turn she knew what she had done today,
@@ -869,8 +901,44 @@ class ContextEngine:
             return _Section("violet_life", 4, header, [l["text"] for l in self._natural_life_lines(store, violet_said)])
         from ai.memory_model import parse_time
         now_dt = parse_time(self.db.now())
+        event_ctx = call_context.get("event_context")
+        has_proactive_state = isinstance(event_ctx, dict) or isinstance(call_context.get("conversation_state"), dict)
+        conv_state = (
+            (event_ctx.get("conversation_state") or {}) if isinstance(event_ctx, dict)
+            else (call_context.get("conversation_state") or {})
+        )
+        if has_proactive_state:
+            # 2026-11-28 (v0.7.83): honor ProactiveScheduler's story_beat suppression and shareable filter.
+            if conv_state.get("offered_story_beat"):
+                return _Section("violet_life", 4, header, [])
+            allowed = list(conv_state.get("allowed_life_events") or [])
+            lines: list[str] = []
+            for ev in allowed:
+                if not isinstance(ev, dict) or not (ev.get("content") or "").strip():
+                    continue
+                full = store.event(int(ev["id"])) if ev.get("id") is not None else None
+                src = full if isinstance(full, dict) else ev
+                when = self._event_when_label(src, now_dt)
+                lines.append(f"- {when}：{ev['content']}（已发生）")
+            if not lines:
+                lines.append("- 此刻没有值得主动分享的生活小事：不要拿琐碎家务或现编经历凑话头，没有合适话题就输出 [NO_REPLY]。")
+            return _Section("violet_life", 4, header, lines)
         lines = []
         for event in store.recent_happened(days=7)[-3:]:
+            if event.get("source") == "life_daily":
+                raw_detail = event.get("source_detail")
+                detail: dict[str, Any] = {}
+                if isinstance(raw_detail, dict):
+                    detail = raw_detail
+                elif isinstance(raw_detail, str) and raw_detail.strip():
+                    try:
+                        parsed = json.loads(raw_detail)
+                        if isinstance(parsed, dict):
+                            detail = parsed
+                    except ValueError:
+                        pass
+                if detail.get("shareable") is False:
+                    continue
             when = self._event_when_label(event, now_dt)
             lines.append(f"- {when}：{event['content']}（已发生）")
         for thread in store.threads(["active"]):
@@ -938,7 +1006,8 @@ class ContextEngine:
             for ev in (yesterday or {}).get("done", [])[:2]:
                 lines.append({"text": f"- 昨天{ev['slot_label']}：{ev['content']}（已发生）{said(ev['content'], ev, doing=ev.get('doing'))}",
                               "content": ev["content"]})
-        interests = config.get("interests") or {}
+        from ai.persona import merged_interests
+        interests = merged_interests(config)
         for event in [e for e in store.recent_happened(days=7) if e["source"] != SOURCE][-3:]:
             detail = item_details(event["content"], config)
             detail = f"（{detail}）" if detail else ""
@@ -1177,7 +1246,9 @@ class ContextEngine:
         the memories found for this message and the old core memories were cut first. The budget is for the sections
         that can be trimmed; the fixed ones are on top of it."""
         def trimmable(s: _Section) -> bool:
-            return s.trim_from_end and s.priority > 1
+            # 2026-11-28 (v0.7.83): only trim volatile per-turn sections against VIOLET_CONTEXT_MAX_CHARS so
+            # volatile overflow never pops lines from stable messages[0] sections (stickers, legacy_core, profile).
+            return s.name in VOLATILE_SECTIONS and s.trim_from_end and s.priority > 1
 
         def size() -> int:
             return sum(len(s.render()) for s in sections if trimmable(s))

@@ -90,16 +90,19 @@ def test_proactive_story_beat_gates_unengaged_active_and_stage0_seeded(violetdb,
     old_ts = (now - timedelta(hours=18)).isoformat()
     sched = ProactiveScheduler(chat_agent=None, send_messages=lambda *_a: None)
 
-    # (a) Stage-0 (warmth_level == 0) seeded arc (>12h old) MUST be skipped
-    arc = store.create_arc(
-        arc_key="seed:quiet_old_manor_call",
+    # (a) Stage-0 (warmth_level == 0) seeded arc:
+    #     - stage_min >= 2 MUST be skipped even when > 6h old
+    #     - fresh (< 6h) stage_min <= 1 MUST be skipped
+    #     - ripe (>= 6h, unrevealed, stage_min <= 1) IS allowed for 1 spoiler-safe cue (v0.7.83 deadlock break)
+    arc_high = store.create_arc(
+        arc_key="seed:quiet_hidden_notebook",
         source="seed",
-        title="老宅打来的陌生号码",
+        title="笔记本里夹着的旧票根",
         tone="drama",
-        stage_min=0,
-        premise="家里来电施压",
-        he_direction="一起拒绝",
-        open_hook="刚挂完老宅打来的电话，手指发凉",
+        stage_min=2,
+        premise="旧笔记本里夹着车票",
+        he_direction="温柔接住",
+        open_hook="书包里掉出一角旧票根",
         status="seeded",
         now=old_ts,
     )
@@ -108,6 +111,38 @@ def test_proactive_story_beat_gates_unengaged_active_and_stage0_seeded(violetdb,
     assert ctx0["warmth_level"] == 0
     assert ctx0["summary_topic"] != "story_beat"
     assert "offered_story_beat" not in ctx0["conversation_state"]
+    store.abandon_arc(arc_high["id"], reason="cleanup")
+
+    fresh_ts = (now - timedelta(hours=2)).isoformat()
+    arc_fresh = store.create_arc(
+        arc_key="seed:quiet_old_manor_fresh",
+        source="seed",
+        title="老宅打来的陌生号码",
+        tone="drama",
+        stage_min=1,
+        premise="家里来电施压",
+        he_direction="一起拒绝",
+        open_hook="刚挂完老宅打来的电话，手指发凉",
+        status="seeded",
+        now=fresh_ts,
+    )
+    assert sched._shareable_story_beat(now) is None
+    store.abandon_arc(arc_fresh["id"], reason="cleanup")
+
+    arc = store.create_arc(
+        arc_key="seed:quiet_old_manor_call",
+        source="seed",
+        title="老宅打来的陌生号码",
+        tone="drama",
+        stage_min=1,
+        premise="家里来电施压",
+        he_direction="一起拒绝",
+        open_hook="刚挂完老宅打来的电话，手指发凉",
+        status="seeded",
+        now=old_ts,
+    )
+    beat_stage0_ripe = sched._shareable_story_beat(now)
+    assert beat_stage0_ripe is not None and beat_stage0_ripe["status"] == "seeded"
 
     # (b) Stage-1+ (warmth_level >= 1) seeded arc (>12h old) IS allowed with light seeded tone
     pt.set_stage(None, 1)
@@ -201,6 +236,7 @@ def test_life_scheduler_tick_runs_story_director_when_life_off_or_paused(violetd
     monkeypatch.setenv("VIOLET_STORY_MODE", "drama")
     monkeypatch.setenv("VIOLET_STORY_PACE", "fast")
     monkeypatch.setenv("CHAT_LLM_MODEL", "")
+    monkeypatch.setenv("MEMORY_LLM_MODEL", "")
     from ai import persona_templates as pt
 
     pt.switch(violetdb, "quiet", "keep")

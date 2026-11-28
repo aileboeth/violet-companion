@@ -216,7 +216,7 @@ def test_the_whole_system_starts_without_network(monkeypatch, tmp_path, violetdb
             out = await bridge.call_tool(SEARCH, {"query": "小说"})
             return names, out
     names, out = asyncio.run(listing())
-    assert names == [SEARCH, FETCH] and "not_configured" in out
+    assert names == sorted([SEARCH, FETCH]) and "not_configured" in out
 
 
 def test_tool_guard_blocks_escalation_after_web_content():

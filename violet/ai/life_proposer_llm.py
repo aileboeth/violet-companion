@@ -53,7 +53,7 @@ class LLMProposer(TemplateProposer):
     source = "life_engine:template"
 
     def __init__(self, config: dict[str, Any], db, core):
-        super().__init__(config)
+        super().__init__(config, core=core)
         self.db = db
         self.core = core
         llm = {**DEFAULT_LLM, **((config.get("generation") or {}).get("llm") or {})}
@@ -84,8 +84,9 @@ class LLMProposer(TemplateProposer):
 
     def _messages(self, thread: dict[str, Any], recent: list[str]) -> list[dict[str, str]]:
         d = self.core.data
+        name = str((d.get("identity") or {}).get("name") or "Violet")
         rules = (
-            "你为虚拟人物 Violet 的生活记录提出【一条】候选的小进展，系统会再校验，不一定采用。\n"
+            f"你为虚拟人物 {name} 的生活记录提出【一条】候选的小进展，系统会再校验，不一定采用。\n"
             "只输出 JSON：{\"propose\": true, \"content\": \"...\"} 或 {\"propose\": false}。\n"
             f"content 要求：不超过 {self.settings['max_content_chars']} 个字；不写主语“我”；不写时间；"
             "只写这条生活线上一个平淡、具体的小进展；不能说读完/听完/完成；"
@@ -147,4 +148,4 @@ class LLMProposer(TemplateProposer):
 def make_proposer(config: dict[str, Any], db, core):
     if generation_mode(config) == "llm":
         return LLMProposer(config, db, core)
-    return TemplateProposer(config)
+    return TemplateProposer(config, core=core)

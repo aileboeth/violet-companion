@@ -227,7 +227,7 @@ def test_p3_s8_occasional_short_reply_is_not_a_permanent_trait(make_world):
     assert w.scheduler.unanswered_count() == 0
     assert "proactive_chat" not in w.scheduler.profile.preferences.effective()
 
-    age_all(w.db, 4)
+    age_all(w.db, 24)
     arm(w)
     w.scheduler.tick()
     assert w.client.sent_texts.count("在干嘛呀") == 2              # Violet is not silenced

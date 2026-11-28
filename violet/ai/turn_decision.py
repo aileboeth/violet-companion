@@ -21,9 +21,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+import time
 from typing import Any
 
 from ai.aux_llm import AuxLLM, AuxLLMConfig, AuxLLMError
+from ai.memory_model import classify_reply, nothing_to_remember
 from ai.persona import PersonaCore
 from ai.settings import env_float, env_int, env_str
 from ai.story_director import _safe_nested
@@ -43,6 +46,68 @@ DECISION_MODES = ("off", "smart", "always")
 _COMPLEX_INTENT_RE = re.compile(
     r"(提醒我|定个闹钟|查一下|搜一下|帮我找|课表|画一张|画个|改一下图|之前说过|还记得吗|答应过|以后怎么办|怎么选)"
 )
+
+_CLOSING_RE = re.compile(
+    r"(?:晚安|早点睡|去睡了|先睡了|睡了哈|拜拜|再见|先忙了|去忙了|回头聊|回聊|下次聊|明天见|早八见|先撤了|88|886)"
+)
+
+# Sliding-window timeout circuit breaker for fallback (non-dedicated) decision models
+_CB_LOCK = threading.Lock()
+_CB_WINDOW_SECONDS = 15 * 60.0
+_CB_COOLDOWN_SECONDS = 15 * 60.0
+_CB_CONSECUTIVE_LIMIT = 2
+_CB_STATE: dict[str, Any] = {
+    "timeout_times": [],
+    "open_until": 0.0,
+}
+_monotonic = time.monotonic
+
+SEEDED_PROBE_EVERY_TURNS = 5
+
+
+def reset_circuit_breaker() -> None:
+    """Reset the timeout circuit breaker state (used by tests)."""
+    with _CB_LOCK:
+        _CB_STATE["timeout_times"] = []
+        _CB_STATE["open_until"] = 0.0
+
+
+def _has_dedicated_decision_model() -> bool:
+    return bool(env_str("VIOLET_DECISION_MODEL", "").strip())
+
+
+def _circuit_open() -> bool:
+    if _has_dedicated_decision_model():
+        return False
+    now = _monotonic()
+    with _CB_LOCK:
+        return now < float(_CB_STATE["open_until"] or 0.0)
+
+
+def _record_decision_timeout() -> None:
+    if _has_dedicated_decision_model():
+        return
+    now = _monotonic()
+    with _CB_LOCK:
+        cutoff = now - _CB_WINDOW_SECONDS
+        times = [t for t in _CB_STATE["timeout_times"] if t >= cutoff]
+        times.append(now)
+        if len(times) >= _CB_CONSECUTIVE_LIMIT:
+            _CB_STATE["timeout_times"] = []
+            _CB_STATE["open_until"] = now + _CB_COOLDOWN_SECONDS
+            logger.warning(
+                "[turn_decision] %d consecutive timeouts within %dm on shared model; skipping Layer 1 for %dm",
+                _CB_CONSECUTIVE_LIMIT,
+                int(_CB_WINDOW_SECONDS // 60),
+                int(_CB_COOLDOWN_SECONDS // 60),
+            )
+        else:
+            _CB_STATE["timeout_times"] = times
+
+
+def _record_decision_success() -> None:
+    with _CB_LOCK:
+        _CB_STATE["timeout_times"] = []
 
 
 def decision_mode() -> str:
@@ -69,13 +134,62 @@ def _recent_messages(db, limit: int = 4) -> list[dict[str, str]]:
     return out
 
 
-def _last_assistant_text(db) -> str:
+def _recent_assistant_texts(db, limit: int = 2) -> list[str]:
     from ai import context_cut
-    rows = context_cut.owner_rows(db.get_recent_messages(limit=6))
+    rows = context_cut.owner_rows(db.get_recent_messages(limit=10))
+    out: list[str] = []
     for r in reversed(rows):
         if r.get("role") != "user":
-            return str(r.get("content") or "")
-    return ""
+            text = str(r.get("content") or "").strip()
+            if text:
+                out.append(text)
+                if len(out) >= limit:
+                    break
+    return out
+
+
+def _last_assistant_text(db) -> str:
+    texts = _recent_assistant_texts(db, limit=1)
+    return texts[0] if texts else ""
+
+
+def _is_closing_or_ack(msg: str) -> bool:
+    text = (msg or "").strip()
+    if not text:
+        return True
+    if _CLOSING_RE.search(text):
+        return True
+    if classify_reply(text) == "disengaged":
+        return True
+    if nothing_to_remember(text):
+        return True
+    return False
+
+
+def _should_probe_seeded(db, arc: dict[str, Any], msg: str) -> bool:
+    if str(arc.get("status") or "") != "seeded":
+        return False
+    if arc.get("revealed_beats"):
+        return False
+    if int(arc.get("turns_engaged") or 0) != 0:
+        return False
+    if _is_closing_or_ack(msg):
+        return False
+    created_raw = str(arc.get("created_at") or "").strip()
+    if not created_raw:
+        return False
+    from ai import context_cut
+    rows = db.fetch_all(
+        "SELECT content FROM messages WHERE role = 'user' AND created_at > ? AND created_at >= ? ORDER BY id ASC",
+        (created_raw, context_cut.owner_floor()),
+    )
+    prior = [str(r.get("content") or "").strip() for r in rows]
+    substantive = [t for t in prior if not _is_closing_or_ack(t)]
+    if prior and prior[-1] == (msg or "").strip():
+        turn_num = len(substantive)
+    else:
+        turn_num = len(substantive) + 1
+    return turn_num >= SEEDED_PROBE_EVERY_TURNS and turn_num % SEEDED_PROBE_EVERY_TURNS == 0
 
 
 def _current_stage_label(db) -> str:
@@ -107,6 +221,8 @@ def should_decide(
         return False, "disabled_persona"
     if not decision_model_name():
         return False, "no_model"
+    if _circuit_open():
+        return False, "timeout_circuit_open"
     if mode == "always":
         return True, "mode_always"
 
@@ -123,9 +239,11 @@ def should_decide(
             if might_touch_story(arc, msg, ""):
                 return True, "story_signal"
             if int(arc.get("turns_engaged") or 0) > 0:
-                last_reply = _last_assistant_text(db)
-                if last_reply and might_touch_story(arc, "", last_reply):
-                    return True, "story_continuation"
+                for recent_reply in _recent_assistant_texts(db, limit=2):
+                    if might_touch_story(arc, "", recent_reply):
+                        return True, "story_continuation"
+            if _should_probe_seeded(db, arc, msg):
+                return True, "seeded_periodic_probe"
 
     if len(msg) >= 16 and _COMPLEX_INTENT_RE.search(msg):
         return True, "complex_intent"
@@ -185,7 +303,7 @@ def format_decision_note(decision: dict[str, Any]) -> str:
     return (
         f"{TURN_DECISION_HEADER}\n"
         f"{body}\n"
-        "规则：消化后完全用角色自己的自然口吻聊天（每次1-3条短消息，别每句重复称呼对方，别动不动用“……”开头），"
+        "规则：消化后完全用角色自己的自然口吻聊天（每次1-3条短消息，别每句重复称呼对方，别每句都用“……”开头），"
         "严禁声称已发出或发送照片/图片/截图/文件，绝不照念以上文字，也不提“大纲/决断/策略/工具”。"
     )
 
@@ -207,6 +325,9 @@ def decide_turn(
     if not run_flag:
         return {"ran": False, "reason": reason, "note": ""}
 
+    if _circuit_open():
+        return {"ran": False, "reason": "timeout_circuit_open", "note": ""}
+
     model = decision_model_name()
     if not model:
         return {"ran": False, "reason": "no_model", "note": ""}
@@ -224,6 +345,7 @@ def decide_turn(
             max_attempts=1,
             max_calls_per_day=max_calls,
             max_tokens_per_day=80000,
+            reasoning_effort="low",
         ),
     )
     if not llm.budget_left():
@@ -270,13 +392,18 @@ def decide_turn(
         "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
         "严禁提前剧透 future_acts_preview 里尚未发生的后续章节；"
         "若对方此刻在聊普通日常或换了话题，必须优先顺着对方聊、绝不强行把话题拽回剧情；"
-        "suggested_tools 只能从 available_tools 里挑选确实需要的工具名，不需要工具就输出空数组 []。\n"
+        "但当 trigger_reason 为 seeded_periodic_probe 且 active_arc.status 为 seeded、当前气氛自然时，"
+        "可选择 act_action='reveal_hint'，在顺着对方聊的同时轻带一丝可察觉的小异常，点到即止、把追问权留给对方。\n"
+        "response_plan 写法红线：\n"
+        "1. 严禁在 response_plan 或 character_note 中规定小说式物理动作/舞台指令（如“攥着发绳/按灭屏幕/低头看手机/指尖发凉/红着眼眶”等第三人称或文字剧动作描写），微信聊天只靠自然口语、停顿和措辞传达情绪。\n"
+        "2. 写 response_plan 前先核对 recent_chat，严禁重复最近几轮已经问过的收尾问句（例如刚问过“今晚还忙吗”，绝不再问“今晚还有事要忙吗”）。\n"
+        "3. suggested_tools 只能从 available_tools 里挑选确实需要的工具名，不需要工具就输出空数组 []。\n"
         "只输出一个紧凑 JSON 对象：\n"
         '{"story_relevance": "none|subtle|direct", '
         '"act_action": "hold|reveal_hint|advance_act|climax_push|resolve_he|pause_for_user", '
         '"emotion_tone": "本轮情绪基调(<=28字)", '
-        '"character_note": "人设反差/语气微调提醒(<=40字)", '
-        '"response_plan": "本轮聊天怎么接、推进到什么程度(<=75字)", '
+        '"character_note": "人设反差/语气微调提醒(<=40字，不写小说动作指令)", '
+        '"response_plan": "本轮聊天怎么接、推进到什么程度(<=75字，不写物理舞台动作、不重复近期问句)", '
         '"reveal_limit": "本轮不能剧透或越界的事(<=55字)", '
         '"suggested_tools": [], "tool_reason": "建议工具原因(不用则空，<=45字)"}'
     )
@@ -294,9 +421,12 @@ def decide_turn(
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ])
     except AuxLLMError as exc:
+        if "timeout" in str(exc).lower():
+            _record_decision_timeout()
         logger.debug("[turn_decision] skipped on fallback: %s", exc)
         return {"ran": True, "outcome": "fallback", "reason": reason, "model": model, "error": str(exc)[:140], "note": ""}
 
+    _record_decision_success()
     if not isinstance(out, dict):
         return {"ran": True, "outcome": "invalid", "reason": reason, "model": model, "note": ""}
     if not _safe_nested(out):

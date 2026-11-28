@@ -41,7 +41,7 @@ _lock = threading.Lock()
 GUIDE = ("（手机状态只作参考：判断现在合不合适说话、怎么开口更自然。不要每次都提，更不要逐条复述；"
          "可以偶尔顺口说一句“又在刷某某呀”，但不要让对方觉得被监视。"
          "打游戏、刷视频、刷手机或平时上课都不算勿扰，照常可以发一句简短轻松的消息；"
-         "只有深夜屏幕熄灭很久疑似睡觉，或对方亲口说过现在忙/开会/别打扰时才避开。"
+         "无论深夜还是白天/上午补觉，只要屏幕连续熄灭数小时（尤其在充电、步数为 0 或对方提过睡懒觉）疑似仍在睡觉，或对方亲口说过正忙/开会/别打扰时才避开。"
          # 2026-11-09 (real chat): "戴着耳机" every turn beat the owner's "不是耳机是手表，你要记住哦" twice, and the next
          # morning; the alarm in every line made her nag about it for twenty minutes
          "对方亲口说过的事（聊天记录、记忆里的）比手机数据准，对不上时按对方说的来；"
@@ -248,6 +248,73 @@ def _read(calls: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str,
         return {}
 
 
+def likely_sleeping(data: dict[str, Any], now: datetime, *, sleep_in_hint: bool = False) -> tuple[bool, str]:
+    """Infer whether phone telemetry strongly indicates the owner is currently asleep.
+
+    Fail-open when ``data`` or ``get_screen_state`` is missing, or when the screen is on.
+    """
+    if not isinstance(data, dict) or not data:
+        return False, ""
+    screen = data.get("get_screen_state")
+    if not isinstance(screen, dict) or screen.get("screenOn") is not False:
+        return False, ""
+    try:
+        dur = float(screen.get("stateDurationSeconds"))
+    except (TypeError, ValueError):
+        return False, ""
+    if dur < 0:
+        return False, ""
+
+    extras: list[str] = []
+    battery = data.get("battery")
+    if isinstance(battery, dict) and battery.get("charging"):
+        extras.append("charging")
+    steps = data.get("step_count")
+    if isinstance(steps, dict) and steps.get("stepsToday") == 0:
+        extras.append("steps=0")
+    usage = data.get("get_app_usage_stats")
+    if isinstance(usage, dict) and usage.get("totalForegroundMs") == 0:
+        extras.append("fg=0")
+    dur_label = _minutes(dur) or f"{int(dur // 3600)} 小时"
+    detail = f", {', '.join(extras)}" if extras else ""
+
+    if dur >= 4 * 3600 and now.hour < 15:
+        return True, f"user likely sleeping (screen off {dur_label} at {now.strftime('%H:%M')}{detail})"
+    if dur >= 2 * 3600 and (now.hour >= 22 or now.hour < 9):
+        return True, f"user likely sleeping (night screen off {dur_label} at {now.strftime('%H:%M')}{detail})"
+    if sleep_in_hint and dur >= 3 * 3600 and now.hour < 16:
+        return True, f"user likely sleeping in (screen off {dur_label} at {now.strftime('%H:%M')}{detail})"
+    return False, ""
+
+
+def _cached_snapshot(now: datetime | None = None) -> tuple[dict[str, dict[str, Any]], datetime, dict[str, Any]]:
+    with _lock:
+        cached = _cache["line"] if time.monotonic() - _cache["at"] < CACHE_SECONDS else None
+    if isinstance(cached, dict) and "_data" in cached and "_now" in cached:
+        return cached["_data"], cached["_now"], cached
+    data = _read()
+    if now is None:
+        from ai.proactive_scheduler import now_china
+        current = now_china()
+    else:
+        current = now
+    fresh: dict[str, Any] = {"_data": data, "_now": current}
+    with _lock:
+        _cache.update(at=time.monotonic(), line=fresh)
+    return data, current, fresh
+
+
+def sleep_check(now: datetime | None = None, *, sleep_in_hint: bool = False) -> tuple[bool, str]:
+    """Cached, fail-open check for whether the owner is likely sleeping right now."""
+    if not enabled_for("proactive"):
+        return False, ""
+    try:
+        data, cached_now, _ = _cached_snapshot(now)
+        return likely_sleeping(data, now or cached_now, sleep_in_hint=sleep_in_hint)
+    except Exception:                                       # noqa: BLE001 -- phone is optional
+        return False, ""
+
+
 def line(kind: str = "proactive") -> str:
     """The phone line for this use, or "" (switched off / nothing readable). The phone is read at most once every
     CACHE_SECONDS; the line is written for each use (2026-11-09: a reply leaves out a far-away alarm)."""
@@ -257,13 +324,10 @@ def line(kind: str = "proactive") -> str:
         cached = _cache["line"] if time.monotonic() - _cache["at"] < CACHE_SECONDS else None
     if isinstance(cached, dict) and kind in cached:
         return cached[kind]
-    if isinstance(cached, dict):
+    if isinstance(cached, dict) and "_data" in cached and "_now" in cached:
         data, current = cached["_data"], cached["_now"]
     else:
-        data = _read()
-        from ai.proactive_scheduler import now_china
-        current = now_china()
-        cached = {"_data": data, "_now": current}
+        data, current, cached = _cached_snapshot()
     text = compose(data, current.strftime("%H:%M"), current, kind)
     try:                                                    # the phone's recent events (ai/phone_events.py)
         from ai import phone_events

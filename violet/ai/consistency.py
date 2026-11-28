@@ -50,7 +50,8 @@ DRAMATIC_RE = re.compile(r"(车祸|事故|住院|手术|生病|分手|失业|辞
 _PAST_VERBS = (r"(?:去了|读了|看了|听了|写了|买了|学了|练了|吃了|玩了|做了|逛了|见了|弹了|画了|记了|整理了|"
                r"爬了|跑了|游了|骑了|拍了|唱了|喝了|参加了|报了|逛完|爬完|跑完|"
                r"读完|看完|听完|写完|整理好|整理完|听熟了|"
-               r"吃完|喝完|煮了|煮好|做好|炒了|蒸了|烤了|烤好|泡了|泡好|洗完|洗了|睡醒|"
+               r"吃完|喝完|煮了|煮好|做好|炒了|蒸了|烤了|烤好|泡了|泡好|温好|温了|热好|洗好|买完|盛好|摆好|"
+               r"端(?:上桌|桌上)[了啦]|放(?:桌[上边]|餐桌)[了啦]|端出来[了啦]|洗完|洗了|睡醒|"
                r"(?<![思参])考了|(?<![思参])考完|吃到|睡到|忙完|加了个?蛋)")
 PAST_CLAIM_RE = re.compile(r"我[^，,。！!？?；;、\n]{0,12}?" + _PAST_VERBS)
 # Phase 8.9.10 (real free chat ab-v2b): Chinese drops the "我" -- "看了开头几章，还没到特别揪心的地方" (asked "好看吗",
@@ -59,18 +60,20 @@ PAST_CLAIM_RE = re.compile(r"我[^，,。！!？?；;、\n]{0,12}?" + _PAST_VERB
 # time/aspect prefixes ("今天刚吃完午饭").
 _SUBJECTLESS_PREFIX = (
     r"(?:《[^》]{1,20}》|这本书?|那本书?|"
-    r"(?:早|午|中|晚)(?:饭|餐)|(?:一[碗盘锅杯个份])?(?:饭|面条?|汤|粥|菜|饼干|面包|蛋糕|咖啡|奶茶|茶|牛奶|衣服|澡|头发|作业|笔记))?"
+    r"(?:早|午|中|晚)(?:饭|餐)|(?:一[碗盘锅杯个份])?(?:饭菜|饭|面条?|汤|粥|菜|饼干|面包|蛋糕|咖啡|奶茶|拿铁|茶|牛奶|水果|苹果|草莓|衣服|澡|头发|作业|笔记))?"
 )
 SUBJECTLESS_CLAIM_RE = re.compile(
     r"^" + _SUBJECTLESS_PREFIX + r"(?:我)?"
     r"(?:今天|昨天|前天|早上|上午|中午|下午|晚上|这两天|最近)?"
-    r"(?:刚才|刚刚|刚|已经|又|也|才){0,2}"
+    r"(?:刚才|刚刚|刚|已经|又|也|才){0,2}(?:去)?"
     + _PAST_VERBS
 )
 # phase 8.9.13 (real ab-v2e): fear, worry, guesses and hearsay before the action are no claim either --
 # "我怕我看完难受好几天", "都说看完心里沉甸甸的"
+# 2026-11-28 (v0.7.83): modal capability words ("正经事我也能做好的") are capability assertions, not past claims.
 _HEDGE = (r"(没|不|别|想|打算|准备|要不要|要是|如果|会不会|可能会|下次|以后|到时候|觉得|感觉|好像|"
-          r"怕|担心|万一|估计|可能|也许|会|听说|都说|据说|有人说|别人说|听人说)")
+          r"怕|担心|万一|估计|可能|也许|会|听说|都说|据说|有人说|别人说|听人说|"
+          r"肯定能|一定能|都能|也能|能够|可以|(?<![功性技智本才全])能)")
 # "这名字我听过好多回了": heard OF a name / a title / what people say -- knowledge, not having listened to something
 # words that only make sense after something said before them
 _LEANING_START_RE = re.compile(r"^(不过|但是|可是|只是|而且|所以|然后|另外|再说)[，,、\s]*")
@@ -79,14 +82,31 @@ _VERB_FORMS = (
     r"(看了一下|看了看|看了一眼|看了眼|想了想|想了一下|看了你|听了你|听了(?:一|两|几)句|吃了一惊|吃了亏|吃了一嘴|"
     r"做了个?(?:梦|鬼脸|深呼吸|决定|选择)|做好(?:了)?(?:心理)?(?:准备|打算|功课|计划)|"
     r"拍了(?:拍|一下|下)(?:桌子|大腿|脑门|胸口|脸|头)|"
+    r"洗完(?:了)?(?:脸|手)|洗好(?:了)?(?:脸|手)|刷完(?:了)?牙|擦完(?:了)?(?:手|脸)|洗(?:了)?把脸|洗(?:了)?(?:一下|下)?(?:脸|手)|"
     r"喝了(?:一?口水)?[^，,。！!？?]{0,6}(?:呛|喷)|"
     # a reaction, not an experience: "我听了好难过", "看了都想哭", "听了差点笑出声"
     r"(?:听|看)了[^，,。！!？?]{0,5}(?:难过|开心|心疼|感动|生气|高兴|难受|激动|担心|羡慕|好笑|想哭|想笑|笑出|愣|呆|困|饿|馋))"
 )
 # comforting/conditional/advice phrases with resultatives ("忙完了就好", "考完了就好", "吃完了早点睡", "洗完澡了别着凉", "我忙完就来")
-_BARE_RESULTATIVE_RE = re.compile(r"(?:吃完|喝完|煮好|做好|烤好|泡好|洗完|考完|忙完|睡醒|写完|看完|读完|听完|逛完|爬完|跑完)$")
+_BARE_RESULTATIVE_RE = re.compile(r"(?:吃完|喝完|煮好|做好|烤好|泡好|温好|热好|洗好|买完|洗完|考完|忙完|睡醒|写完|看完|读完|听完|逛完|爬完|跑完)$")
 _COMPLETED_PREFIX_RE = re.compile(r"(?:刚才|刚刚|刚|已经|昨天|前天|上学期)")
-_SLEEP_TIME_PREFIX_RE = re.compile(r"(?:刚才|刚刚|刚|已经|今天|昨天|前天|早上|上午|中午|下午|晚上)")
+_SLEEP_TIME_PREFIX_RE = re.compile(r"(?:刚才|刚刚|刚|已经|昨天|前天)")
+_SLEEP_COMMENT_TAIL_RE = re.compile(
+    r"(?:才起来|才醒|才起|自然醒|这么晚|中午|下午|快一点|挺好|也挺好|不错|很舒服|正常|辛苦|熬夜|打游戏)"
+)
+_PREP_SERVE_RE = re.compile(r"(?:端(?:上桌|桌上)[了啦]|放(?:桌[上边]|餐桌)[了啦]|端出来[了啦]|盛好|摆好|温好|热好)$")
+_SUBJECTLESS_USER_COMMENT_TAIL_RE = re.compile(
+    r"^[^，,。！!？?]{0,6}(?:"
+    r"先歇|歇[会儿一歇]|休息|别(?:马上|立刻|太|着凉|熬夜|多想|想太多|忘|客气|饿着|累着|着急)|"
+    r"早点(?:睡|歇|休息)|好好(?:休|歇|吃|睡|玩)|记得(?:休息|喝水|吃|睡|穿)|"
+    r"慢慢来|趁热|吹干|快(?:去|吃|喝|睡|歇)|"
+    r"肯定(?:累|饿|困|渴|爽|香|开心|难受)|辛苦了|"
+    r"本来就|确实(?:容易|会|挺)|(?:就|也|很|挺|最)?容易|难免|都会|(?:很|挺)?正常|"
+    r"就(?:窝着|躺着|瘫着|刷手机|打游戏|玩游戏|开黑|追剧|摸鱼))"
+)
+_USER_ONLY_QUESTION_RE = re.compile(r"^(?:那)?你呢[啊呀嘛]?$")
+_USER_WAKE_RE = re.compile(r"(?:刚醒|睡醒|才醒|起床|刚起|起来了|睡懒觉|睡过头|睡到|午睡|补觉)")
+_CLAUSE_SLEEP_RE = re.compile(r"(?:睡到|睡醒|睡过头|睡懒觉)")
 _FUTURE_OR_ADVICE_RE = re.compile(
     r"^[^，,。！!？?]{0,4}(?:"
     r"就(?:好|行|对|成|轻松|解放|舒坦|舒服|清爽|精神|清醒|踏实|安心|省心|暖和|凉快|痛快|香|爽|美|开心|自在|没事|完事|歇|睡|休息|算|能|可以|别|来|找|去|不|没)|"
@@ -367,9 +387,38 @@ _FUTURE_RE = re.compile(r"(会|要|打算|想|准备|等|如果|要是|的话|�
 _ASKING_WORD_RE = re.compile(r"(什么|啥|哪|谁|怎么|有没有|是不是)")
 
 
+def _user_self_text(user_message: str) -> str:
+    """Clauses of ``user_message`` where the user talks about themselves (excluding questions about Violet)."""
+    if not user_message:
+        return ""
+    kept: list[str] = []
+    pieces = re.split(f"({CLAUSE_SPLIT_RE.pattern})", user_message)
+    for i in range(0, len(pieces), 2):
+        c = pieces[i].strip()
+        after = pieces[i + 1] if i + 1 < len(pieces) else ""
+        if not c or USER_REFERENCE_RE.search(c):
+            continue
+        if re.search(r"[?？]", after) or _QUESTION_END_RE.search(c) or _ASKING_WORD_RE.search(c):
+            continue
+        kept.append(c)
+    return "，".join(kept)
+
+
+def _echoes_user_message(user_message: str, clause: str) -> bool:
+    """True when a subjectless clause (no '我') echoes or reacts to what the user just said about themselves."""
+    if not user_message or "我" in clause:
+        return False
+    self_text = _user_self_text(user_message)
+    if not self_text:
+        return False
+    if _USER_WAKE_RE.search(self_text) and _CLAUSE_SLEEP_RE.search(clause):
+        return True
+    return touches_topic(self_text, clause)
+
+
 def _claiming_clauses(line: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
-    future, user_attributed = False, False
+    future, user_attributed, user_subject = False, False, False
     pieces = re.split(f"({CLAUSE_SPLIT_RE.pattern})", line)
     # Pre-scan sentence spans for second-person trait commentary ("刚看完这个就去吃饭，心理素质挺强啊")
     clauses = [(pieces[i], pieces[i + 1] if i + 1 < len(pieces) else "") for i in range(0, len(pieces), 2)]
@@ -386,25 +435,37 @@ def _claiming_clauses(line: str) -> list[tuple[str, str]]:
             sent_start = idx + 1
 
     for idx, (clause, after) in enumerate(clauses):
-        asking = bool(re.search(r"[?？]", after) or _ASKING_WORD_RE.search(clause))
-        has_self = bool(re.search(r"我", clause))
-        if has_self and not _USER_ATTRIBUTION_RE.search(clause):
-            user_attributed = False
+        stripped = clause.strip()
+        asking = bool(
+            re.search(r"[?？]", after)
+            or _ASKING_WORD_RE.search(stripped)
+            or _QUESTION_END_RE.search(stripped)
+            or _USER_ONLY_QUESTION_RE.fullmatch(stripped)
+        )
+        has_self = bool(re.search(r"我", stripped))
+        if has_self:
+            user_subject = False
+            if not _USER_ATTRIBUTION_RE.search(stripped):
+                user_attributed = False
         is_trait_comment = idx in trait_comment_idx
+        is_user_ctx = user_attributed or user_subject or is_trait_comment
         part = _claim(
             clause,
-            subjectless=not (future or asking or user_attributed or is_trait_comment),
-            user_attributed=user_attributed or is_trait_comment,
+            subjectless=not (future or asking or is_user_ctx),
+            user_attributed=is_user_ctx,
         )
         if part is not None:
-            out.append((clause.strip(), part))
+            out.append((stripped, part))
         if _SENTENCE_END_RE.search(after):
             future = False
             user_attributed = False
+            user_subject = False
         else:
-            future = future or bool(_FUTURE_RE.search(clause))
-            if _USER_ATTRIBUTION_RE.search(clause) and not asking:
+            future = future or bool(_FUTURE_RE.search(stripped))
+            if _USER_ATTRIBUTION_RE.search(stripped) and not asking:
                 user_attributed = True
+            if USER_REFERENCE_RE.search(stripped) and not has_self and not asking:
+                user_subject = True
     return out
 
 
@@ -433,8 +494,12 @@ def _claim(clause: str, subjectless: bool = True, user_attributed: bool = False)
                 return None
         if "我" not in part and not _COMPLETED_PREFIX_RE.search(part) and _SUBJECTLESS_COMFORT_TAIL_RE.search(tail):
             return None
-        if (m.group(0).endswith("睡到") and "自然醒" in tail
-                and not _SLEEP_TIME_PREFIX_RE.search(part) and "我" not in part and not re.match(r"^自然醒[了啦]", tail)):
+        if ("我" not in part and not _PREP_SERVE_RE.search(m.group(0))
+                and not re.search(r"(?:昨天|前天|上学期|已经)", part)
+                and _SUBJECTLESS_USER_COMMENT_TAIL_RE.search(tail)):
+            return None
+        if (m.group(0).endswith("睡到") and "我" not in part
+                and not _SLEEP_TIME_PREFIX_RE.search(part) and _SLEEP_COMMENT_TAIL_RE.search(tail)):
             return None
         return part
     if NOT_A_CLAIM_RE.search(clause):
@@ -476,7 +541,13 @@ _WENT_OUT_RE = re.compile(
     r"去(?:公园|书店|超市|咖啡馆|图书馆|操场|后街|夜市)[^，,。！!？?]{0,6}[了啦完])"
 )
 _STAYED_IN_ALL_DAY_RE = re.compile(
-    r"(?:今天|一整天|一天都|全天)都?(?:没出门|没有出门|一步没出|一直在家|一直待在家|一直宅在家|哪儿?[也没都]没去)"
+    r"(?:今天|一整天|一天都|全天)都?(?:没出门|没有出门|不出门|一步没出|一直在家|一直待在家|一直宅在家|一直待在宿舍|一直窝在宿舍|哪儿?[也没都]没去)"
+    r"|一天没出门|待在宿舍一天"
+)
+_EVENT_OUTING_RE = re.compile(
+    r"(?:出门|路过|逛了|"
+    r"去(?:了)?(?:公园|书店|超市|咖啡馆|图书馆|食堂|操场|菜市场|后街|小卖部|便利店|文具店|面包店|花店|奶茶店|手工店|教室|教学楼|活动室|自习室|车站|商场|夜市|拉面|外面|街上)|"
+    r"在(?:公园|书店|超市|咖啡馆|图书馆|食堂|操场|菜市场|便利店|花店|奶茶店|手工店|教室|自习室|车站|树荫下|校门口|长椅上))"
 )
 _MEAL_ATE_RES = {
     meal: (
@@ -548,7 +619,7 @@ def _extract_today_facts(text: str) -> set[str]:
             m_out = _WENT_OUT_RE.search(clause)
             if m_out is not None and not _MEAL_NEG_OR_PLAN_RE.search(clause[:m_out.start()]):
                 facts.add("went_out")
-            if _STAYED_IN_ALL_DAY_RE.search(clause):
+            if _STAYED_IN_ALL_DAY_RE.search(clause) and not re.search(r"(?:想|打算|准备|要是|如果|本来|差点)", clause):
                 facts.add("stayed_in_all_day")
             if _SENTENCE_END_RE.search(after):
                 user_attributed = False
@@ -586,6 +657,10 @@ def mentions_life_strict(text: str, content: str, config: dict | None = None) ->
 STALE_WEATHER_RE = re.compile(
     r"((今天|今晚|现在|外面|这会儿|此刻)(也|又|还|真|好|挺|有点|特别|这么|那么)?(冷|热|凉|闷|下雨|在下雨|下着雨|下雪|刮风|降温|晴)"
     r"|今天的雨|(这种|这样的|今天这种)(下雨天|雨天|天气)|(雨天|下雨天)(确实|真的|就是)|雨下得)")
+PAST_WEATHER_RE = re.compile(
+    r"(?:昨天|昨晚|昨儿|前天|前两天)(?:一整天|一天|早上|上午|中午|下午|晚上|傍晚|也|又|还|一直|本来|倒|确实|真|挺|有点|特别|好){0,3}"
+    r"(?:阴天|多云|晴天|放晴|大太阳|下雨|下着雨|下了一天雨|下小雨|下大雨|下雪|刮风|刮大风|冷飕飕|好冷|挺冷|很冷|有点冷|闷热|降温|升温)"
+)
 WEATHER_WORDS_RE = re.compile(r"(冷|热|凉|雨|雪|风|降温|升温|天气|晴|阴天|闷|晒|太阳|雾|霾)")
 
 
@@ -654,6 +729,24 @@ class ConsistencyGuard:
         if any(r["role"] == "user" and parse_time(r["created_at"]) >= since for r in rows):
             return False                                  # the user brought the weather up in this conversation
         return any(parse_time(r["created_at"]) < since for r in rows)
+
+    def _recent_weather_mentioned(self, now: str, user_message: str = "") -> bool:
+        """True if the user mentioned weather in this turn or in the last 48 hours of owner chat."""
+        if user_message and WEATHER_WORDS_RE.search(user_message):
+            return True
+        current = parse_time(now)
+        since = current - timedelta(hours=48)
+        from ai import context_cut
+        rows = context_cut.owner_rows(
+            self.db.fetch_all("SELECT role, content, created_at FROM messages ORDER BY id DESC LIMIT 200")
+        )
+        for r in rows:
+            if r.get("role") != "user" or not r.get("created_at"):
+                continue
+            at = parse_time(r["created_at"])
+            if at is not None and since <= at <= current and WEATHER_WORDS_RE.search(r.get("content") or ""):
+                return True
+        return False
 
     # ------------------------------------------------------------------
     # Persona patterns
@@ -798,6 +891,23 @@ class ConsistencyGuard:
             if touches_topic(content, experience):
                 v.append(Violation("user_experience", "looks like the user's experience, not Violet's"))
                 break
+        if not getattr(self.core, "is_ai", False) and str(proposal.get("occurred_at") or "")[:10] == str(now)[:10]:
+            prior_today_facts: set[str] = set()
+            for prev in self._today_assistant_messages(now):
+                prior_today_facts |= _extract_today_facts(prev)
+            if prior_today_facts:
+                event_contradiction = _same_day_contradiction(content, prior_today_facts)
+                if event_contradiction:
+                    v.append(Violation("same_day_contradiction", event_contradiction))
+                else:
+                    event_facts = _extract_today_facts(content)
+                    if "stayed_in_all_day" in prior_today_facts and (
+                        "went_out" in event_facts or _EVENT_OUTING_RE.search(content)
+                    ):
+                        v.append(Violation(
+                            "same_day_contradiction",
+                            "earlier today told the user she stayed in all day, contradicts outing event",
+                        ))
         return v
 
     # ------------------------------------------------------------------
@@ -826,7 +936,13 @@ class ConsistencyGuard:
                 out.append(str(r["content"]))
         return out
 
-    def check_reply(self, text: str, now: str | None = None, turn_sent_media: bool | None = None) -> list[Violation]:
+    def check_reply(
+        self,
+        text: str,
+        now: str | None = None,
+        turn_sent_media: bool | None = None,
+        user_message: str = "",
+    ) -> list[Violation]:
         sent_media = bool(self.turn_sent_media) if turn_sent_media is None else bool(turn_sent_media)
         now = now or self.db.now()
         recent = self.db.fetch_all(
@@ -874,6 +990,17 @@ class ConsistencyGuard:
                     stale = self._stale_weather(now)
                 if stale:
                     violations.append(Violation("stale_weather", "earlier weather stated as now", line))
+            if (not getattr(self.core, "is_ai", False) and not self.turn_used_web
+                    and PAST_WEATHER_RE.search(line) and "你" not in line
+                    and not re.search(r"[?？]\s*$", line) and not _QUESTION_END_RE.search(line)):
+                weather_backed = (
+                    self._recent_weather_mentioned(now, user_message)
+                    or any(backs(line, e["content"]) for e in recent)
+                    or any(backs(line, b) for b in backstory)
+                    or any(backs(line, s) for s in story_texts)
+                )
+                if not weather_backed:
+                    violations.append(Violation("stale_weather", "unbacked past-day weather stated without record", line))
             for persona in self._persona_violations(line):
                 persona.line = line
                 violations.append(persona)
@@ -939,7 +1066,8 @@ class ConsistencyGuard:
                 continue
             if any(mentions_topic(as_done, p["content"]) for p in open_plans):
                 violations.append(Violation("plan_described_as_done", "a plan that has not happened", line))
-            elif all(USER_REFERENCE_RE.search(c) for c in claims):     # the claimed part itself is about the user
+            elif all(USER_REFERENCE_RE.search(part) or _echoes_user_message(user_message, clause)
+                     for clause, part in claiming):     # the claimed part itself is about or echoes the user
                 continue
             elif any(touches_topic(as_done, e) for e in experiences):
                 violations.append(Violation("user_experience_as_own", "the user's experience told as Violet's", line))

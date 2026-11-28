@@ -192,7 +192,7 @@ def test_one_list_of_what_she_can_do(clean_stickers, monkeypatch):
         "phone__torch_on": ToolInfo("phone__torch_on", "phone", "torch_on", "开手电筒。", "write", ["chat"],
                                     needs_approval=True)}, unavailable=[{"server": "nas"}])
     note = abilities_note(catalog)
-    assert note.startswith("【你现在能做的事】") and "收藏里有 1 个（其中 1 个还没有说明）" in note
+    assert note.startswith("【你现在能做的事】") and "表情包：已启用" in note and "find_stickers" in note and "save_sticker" in note
     assert "还没有设置画图模型" in note and "工具（要主人同意才会执行）：phone__torch_on" in note
     assert "nas 这次连不上" in note and "现在没有联网工具" in note
 

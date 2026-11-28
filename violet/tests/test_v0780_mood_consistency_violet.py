@@ -423,12 +423,11 @@ def test_prompt_refinements_stage_sample_guard_and_budget(isolated_data, violetd
     stage_samples = "\n".join(s.get("sample", "") for s in ss["stages"])
     assert "汤在锅里温着" not in stage_samples and "烤饼干" not in stage_samples
 
-    # Both default Violet (kind='close') and stepsister (kind='persona') get the strengthened sample_hint
+    # Both default Violet (kind='close') and stepsister (kind='persona') get the softened anti-copy sample_hint
     for tpl in ("violet", "stepsister"):
         pt.switch(violetdb, tpl, "keep")
         bond = "\n".join(ContextEngine(violetdb)._bond_section().lines)
-        assert "严禁照抄原句或复用里面的具体物件/事件" in bond, tpl
-        assert "【你的生活状态】" in bond and "真实居住情况" in bond, tpl
+        assert "语气参考（只学神韵不照抄）" in bond, tpl
 
     # System prompt budget (< 3600 chars) and prefix-cache byte stability with 25 stickers
     pt.switch(violetdb, "violet", "keep")
@@ -478,8 +477,7 @@ def test_persona_sandbox_aligns_stage_sample_anti_copy_hint(isolated_data, viole
     )
     assert resp.status_code == 200
     joined = "\n".join(str(m.get("content") or "") for m in llm.calls[-1]["messages"])
-    assert "严禁照抄原句或复用里面的具体物件/事件" in joined
-    assert "【你的生活状态】" in joined and "真实居住情况" in joined
+    assert "语气参考（只学神韵不照抄）" in joined
     assert "汤在锅里温着" not in joined
 
 

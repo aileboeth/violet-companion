@@ -24,10 +24,10 @@ logger = logging.getLogger("violet.story")
 # Universal concern / emotion / tension keywords that may signal a turn touched the active storyline
 # (persona-specific plot nouns are intentionally excluded; _content_overlap() matches the active arc itself)
 _SIGNAL_RE = re.compile(
-    r"(怎么了|不对劲|有心事|发生什么|还好吗|别怕|没事吧|我陪你|站你这边|我帮你|撑腰|别理他们|"
-    r"心不在焉|心里[^，。！？\n]{0,5}乱|有啥事|有什么事|走神|"
+    r"(怎么了|不对劲|有心事|发生什么事?|遇到什么事|还好吗|别怕|没事吧|是不是有事|我陪你|站你这边|我帮你|撑腰|别理他们|"
+    r"心不在焉|心里[^，。！？\n]{0,5}乱|有啥事|有什么事|走神|小情绪|闷闷|"
     r"家里|电话|短信|秘密|真相|瞒着|不想聊|别提|换个话题|"
-    r"委屈|发抖|红了眼|难过|崩溃|硬撑|压力|决定|答应|拒绝|解决|放心|松了口气)"
+    r"委屈|发抖|红了眼|难过|崩溃|硬撑|压力|决定|答应|拒绝|解决|放心|松了?口气)"
 )
 
 _DISENGAGE_RE = re.compile(
@@ -91,12 +91,13 @@ def _recorder_messages(arc: dict[str, Any], core: PersonaCore, user_message: str
         '"user_disengaged": bool, "ready_to_advance": bool, '
         '"resolved_now": bool, "resolved_summary": "若本轮已温暖圆满收束，浓缩为1句共同回忆(<=55字，否则空)"}\n'
         "规则：\n"
-        "1. 普通闲聊没沾边就输出 {\"touched\": false}；绝不把用户的真实生活琐事误记成她的剧情。\n"
-        "2. new_canon_detail 严格只记本条故事线的情节事实，绝不把用户的姓名/称呼/专业/年级/学校等静态个人资料写进 new_canon_detail，也绝不记录实际未发出的照片/截图/文件。\n"
+        "1. 普通闲聊没沾边就输出 {\"touched\": false}；绝不把用户的真实生活记忆、现实人际关系或日常琐事（如对方提过的同学、室友、隔壁院女生、亲友来访等）混入或嫁接到虚构故事线的 open_hook、canon_beats 或 revealed_beats 中。\n"
+        "2. new_canon_detail 与 new_revealed_beat 严格只记本条虚构故事线内的情节事实，绝不把用户的姓名/称呼/专业/年级/学校等静态个人资料或无关真实记忆写进 new_canon_detail，也绝不记录实际未发出的照片/截图/文件。\n"
         "3. 只记录本轮聊天原文里确实说出口的内容，不脑补没说过的新转折。\n"
         "4. user_disengaged=true 仅在用户明确表示不想聊这条剧情、反感或叫停时才设。\n"
         "5. resolved_now=true 仅在冲突/心结已经在本轮实质化解、走向温暖 Happy Ending 时才设；"
-        "若两人只是约好明天/周末再去处理、事情还没真正落地，不要把 resolved_now 或 ready_to_advance 设为 true。"
+        "若两人只是约好明天/周末再去处理、事情还没真正落地，不要把 resolved_now 或 ready_to_advance 设为 true。\n"
+        "6. 当对方在本轮主动表达关心、追问异常或察觉她有心事/心不在焉时，绝不可在 next_turn_brief 里写压制互动的指令（如“若对方追问仍先遮掩/继续隐瞒/岔开话题”）；应引导下一轮在当前幕暴露边界内顺势松一点口、自然回应对方关心。"
     )
     payload = {
         "arc": {

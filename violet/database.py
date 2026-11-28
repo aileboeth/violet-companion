@@ -1022,6 +1022,21 @@ class VioletDatabase:
         return max(jaccard, coverage * 0.8)
 
 
+    def _monotonic_message_ts(self, created_at: str | None) -> str:
+        """Clamp ``created_at`` so it is never earlier than the latest already-persisted message timestamp."""
+        ts = created_at or self.now()
+        latest = self.fetch_one("SELECT MAX(created_at) AS latest FROM messages")
+        latest_ts = (latest or {}).get("latest")
+        if latest_ts:
+            from ai.memory_model import parse_time
+            c_dt, l_dt = parse_time(ts), parse_time(latest_ts)
+            if c_dt is not None and l_dt is not None:
+                if c_dt < l_dt:
+                    return str(latest_ts)
+            elif str(ts) < str(latest_ts):
+                return str(latest_ts)
+        return ts
+
     def add_message(
         self,
         role: str,
@@ -1032,6 +1047,7 @@ class VioletDatabase:
         created_at: str | None = None,
         channel: str | None = None,
         peer_id: str | None = None,
+        monotonic: bool = False,
     ) -> int:
         if role not in self.VALID_ROLES:
             raise ValueError(f"Invalid role: {role}")
@@ -1040,13 +1056,14 @@ class VioletDatabase:
         if message_type not in self.VALID_MESSAGE_TYPES:
             raise ValueError(f"Invalid message_type: {message_type}")
 
+        ts = self._monotonic_message_ts(created_at) if monotonic else (created_at or self.now())
         cursor = self.execute(
             """
             INSERT INTO messages
             (role, direction, message_type, content, media_id, created_at, channel, peer_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (role, direction, message_type, content, media_id, created_at or self.now(), channel, peer_id or None),
+            (role, direction, message_type, content, media_id, ts, channel, peer_id or None),
         )
         return int(cursor.lastrowid)
 
@@ -1058,6 +1075,7 @@ class VioletDatabase:
         created_at: str | None = None,
         channel: str | None = None,
         peer_id: str | None = None,
+        monotonic: bool = False,
     ) -> int:
         return self.add_message(
             role="user",
@@ -1068,6 +1086,7 @@ class VioletDatabase:
             created_at=created_at,
             channel=channel,
             peer_id=peer_id,
+            monotonic=monotonic,
         )
 
     def add_assistant_message(
@@ -1101,7 +1120,7 @@ class VioletDatabase:
             """
             SELECT id, role, direction, message_type, content, media_id, created_at, channel, tool_notes
             FROM messages
-            ORDER BY created_at DESC, id DESC
+            ORDER BY id DESC
             LIMIT ?
             """,
             (limit,),

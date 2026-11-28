@@ -188,6 +188,7 @@ def normalize_chat_output(raw_content: str, sticker_for_label=_owner_sticker_for
         elif rest:
             messages.append({"type": "text", "content": rest, "media_id": None})
     messages = said_once(messages)
+    messages = dedup_adjacent_lines(messages)
     if not messages:
         return {"should_send": False, "messages": []}
     return {"should_send": True, "messages": cap_messages(messages, reply_limit())}
@@ -196,6 +197,41 @@ def normalize_chat_output(raw_content: str, sticker_for_label=_owner_sticker_for
 def _bigrams(text: str) -> set[str]:
     text = re.sub(r"[^\w]", "", text or "")
     return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+_EVAL_FILLER_RE = re.compile(
+    r"^(?:那|这样|倒|其实|确实|真的|本来|也|还|都|就){0,4}"
+    r"(?:挺好的?|蛮好的?|很好的?|不错的?|也好|挺不错|也还好|还好|挺舒服的?)[呀啊呢吧啦嘛哦~～.。！!]*$"
+)
+_EVAL_SUFFIX_RE = re.compile(
+    r"(?:也好|挺好的?|蛮好的?|很好的?|不错的?|也还好|挺不错)[呀啊呢吧啦嘛哦~～.。！!]*$"
+)
+
+
+def dedup_adjacent_lines(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """2026-11-28 (v0.7.83): conservatively drop consecutive redundant text lines (e.g., exact duplicates,
+    near-identical rephrased short lines, or trailing evaluative-filler echoes like "刚醒也好" + "倒也挺好的"
+    produced by partial consistency rewrites) without harming legitimate short 2-line replies."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        if out and out[-1].get("type") == "text" and m.get("type") == "text":
+            prev_text = (out[-1].get("content") or "").strip()
+            curr_text = (m.get("content") or "").strip()
+            na = re.sub(r"[^\w]", "", prev_text)
+            nb = re.sub(r"[^\w]", "", curr_text)
+            if na and nb:
+                if na == nb and len(na) >= 3:
+                    continue
+                if len(na) >= 4 and len(nb) >= 4:
+                    ga, gb = _bigrams(prev_text), _bigrams(curr_text)
+                    if ga and gb:
+                        shared = len(ga & gb)
+                        if shared / min(len(ga), len(gb)) >= 0.75 and shared / max(len(ga), len(gb)) >= 0.65:
+                            continue
+                if len(nb) <= 8 and _EVAL_FILLER_RE.match(curr_text) and _EVAL_SUFFIX_RE.search(prev_text):
+                    continue
+        out.append(m)
+    return out
 
 
 def said_once(messages: list[dict[str, Any]], overlap: float = 0.4) -> list[dict[str, Any]]:

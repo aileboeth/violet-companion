@@ -1707,7 +1707,7 @@
 "允许自主探索": [
 "ai/control_config.py"
 ],
-"元气同学": [
+"元气伙伴": [
 "persona/templates/genki.json"
 ],
 "先保存或放弃还没保存的修改": [
@@ -5992,7 +5992,7 @@
 "注意：QQ 只允许机器人在你发消息后的一段时间内回复，Violet 主动发的消息可能被 QQ 拒绝。": [
 "control_channels.js"
 ],
-"活泼开朗、话多爱笑，像同班的好朋友": [
+"活泼开朗、话多爱笑，像随时能聊到一块的好朋友": [
 "persona/templates/genki.json"
 ],
 "流程": [

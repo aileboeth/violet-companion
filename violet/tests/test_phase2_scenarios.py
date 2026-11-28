@@ -244,8 +244,8 @@ def test_s3_unanswered_proactive_backs_off_and_stops_until_user_replies(make_wor
     gap = (next_at - datetime.fromisoformat(w.db.now())).total_seconds() / 60
     assert 118 <= gap <= 121
 
-    # 2nd unanswered proactive -> x4 backoff & hits max_cold_streak=2
-    age_everything(w.db, 4)
+    # 2nd unanswered proactive (next day under warmth=0 daily cap) -> x4 backoff & hits max_cold_streak=2
+    age_everything(w.db, 24)
     arm(w)
     w.scheduler.tick()
     assert w.client.sent_texts[-1] == "今天忙不忙呀"
@@ -254,7 +254,7 @@ def test_s3_unanswered_proactive_backs_off_and_stops_until_user_replies(make_wor
     assert (next_at - datetime.fromisoformat(w.db.now())).total_seconds() / 60 >= 238
 
     # Violet stops proactive chat until the user replies
-    age_everything(w.db, 6)
+    age_everything(w.db, 24)
     calls = len(w.llm.calls_for("fake-chat"))
     sent = len(w.client.sent_texts)
     arm(w)
@@ -265,7 +265,7 @@ def test_s3_unanswered_proactive_backs_off_and_stops_until_user_replies(make_wor
     # Any reply from the user (even short) resets unanswered_count and resumes proactive chat
     say(w, "嗯")
     assert w.scheduler.unanswered_count() == 0
-    age_everything(w.db, 3)
+    age_everything(w.db, 24)
     chat(w, proactive="下午好呀，还在忙吗")
     arm(w)
     w.scheduler.tick()
@@ -382,8 +382,8 @@ def test_s7_repeated_ticks_do_not_produce_repeated_messages(make_world):
     assert len(w.llm.calls_for("fake-chat")) == calls_before + 1   # later ticks never reached the model
     assert w.scheduler.status_snapshot()["due_reason"] == "too soon after proactive message"
 
-    # "nothing worth saying" ([NO_REPLY]) is a normal outcome
-    age_everything(w.db, 4)
+    # "nothing worth saying" ([NO_REPLY]) is a normal outcome (next day under warmth=0 daily cap)
+    age_everything(w.db, 24)
     chat(w, proactive="[NO_REPLY]")
     arm(w)
     w.scheduler.tick()

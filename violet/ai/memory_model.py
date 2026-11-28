@@ -193,6 +193,147 @@ def event_deadline(value: str | None) -> datetime | None:
     return parse_time(value)
 
 
+_LATE_DAY_EVENT_RE = re.compile(r"全天|一整天|晚上|傍晚|晚饭|夜里|深夜|今晚|明晚")
+_AFTERNOON_EVENT_RE = re.compile(r"下午")
+_NOON_EVENT_RE = re.compile(r"中午|午饭|午休|午睡")
+_SLEEP_MORNING_EVENT_RE = re.compile(
+    r"睡懒觉|补觉|早起|早饭|早餐|早上|清晨|早八|早课|"
+    r"窝在宿舍|待在宿舍|呆在宿舍|宅在宿舍|宿舍待一天|宅在家|待在家|呆在家|在家待着|在家呆着|在家待一天|窝在家|不出门"
+)
+_FORENOON_EVENT_RE = re.compile(r"上午")
+
+
+def effective_event_deadline(event_time: str | None, content: str = "") -> datetime | None:
+    """When an event counts as passed: exact timestamp when clocked, or part-of-day cutoff for date-only events."""
+    if not event_time:
+        return None
+    if not is_date_only(event_time):
+        return parse_time(event_time)
+    day = datetime.strptime(str(event_time).strip(), "%Y-%m-%d")
+    text = (content or "").strip()
+    if _LATE_DAY_EVENT_RE.search(text):
+        hour, minute, second = 23, 59, 59
+    elif _AFTERNOON_EVENT_RE.search(text):
+        hour, minute, second = 18, 30, 0
+    elif _NOON_EVENT_RE.search(text):
+        hour, minute, second = 14, 30, 0
+    elif _SLEEP_MORNING_EVENT_RE.search(text):
+        hour, minute, second = 13, 0, 0
+    elif _FORENOON_EVENT_RE.search(text):
+        hour, minute, second = 12, 30, 0
+    else:
+        hour, minute, second = 23, 59, 59
+    return datetime(day.year, day.month, day.day, hour, minute, second, tzinfo=local_timezone())
+
+
+_REL_TOKEN_SPEC: dict[str, tuple[int, str]] = {
+    "今天": (0, ""), "今日": (0, ""), "今早": (0, "早上"), "今晚": (0, "晚上"),
+    "明天": (1, ""), "明日": (1, ""), "明早": (1, "早上"), "明晚": (1, "晚上"),
+    "后天": (2, ""),
+    "昨天": (-1, ""), "昨早": (-1, "早上"), "昨晚": (-1, "晚上"),
+    "前天": (-2, ""),
+}
+_REL_WORDS_PAT = "|".join(sorted(_REL_TOKEN_SPEC, key=len, reverse=True))
+_REL_BEFORE_PAREN_DATE_RE = re.compile(
+    rf"(?P<rel>{_REL_WORDS_PAT})\s*[（(]\s*"
+    r"(?:(?P<y>\d{4})[-/年])?(?P<m>\d{1,2})[-/月](?P<d>\d{1,2})[日号]?"
+    r"(?:[\s,，、]*(?P<extra>[^）)]*?))?\s*[）)]"
+)
+_REL_BEFORE_ISO_DATE_RE = re.compile(
+    rf"(?P<rel>{_REL_WORDS_PAT})\s*(?P<date>\d{{4}}-\d{{1,2}}-\d{{1,2}})"
+)
+_DATE_WITH_PAREN_REL_RE = re.compile(
+    rf"(?P<date>\d{{4}}-\d{{1,2}}-\d{{1,2}})\s*[（(]\s*"
+    rf"(?P<rel>{_REL_WORDS_PAT})(?:[\s,，、]*(?P<extra>[^）)]*?))?\s*[）)]"
+)
+_BARE_REL_RE = re.compile(rf"(?P<rel>{_REL_WORDS_PAT})")
+_PART_FOLLOW_RE = {
+    "早上": re.compile(r"^\s*(?:早上|早晨|清晨|早间|上午)"),
+    "晚上": re.compile(r"^\s*(?:晚上|晚间|夜里|夜晚|傍晚)"),
+}
+
+
+def _target_date_of(event_time: str | None):
+    if not event_time:
+        return None
+    if is_date_only(event_time):
+        try:
+            return datetime.strptime(str(event_time).strip(), "%Y-%m-%d").date()
+        except ValueError:
+            return None
+    parsed = parse_time(event_time)
+    return parsed.date() if parsed is not None else None
+
+
+def normalize_relative_dates(text: str, event_time: str | None, now: datetime | None = None) -> str:
+    """Strip redundant relative prefixes right before explicit dates and resolve bare relative date words
+    when ``event_time`` provides an exact date (preserving part-of-day like 早上/晚上)."""
+    if not text:
+        return text
+    ref_now = now or now_china()
+    target_date = _target_date_of(event_time)
+    default_year = target_date.year if target_date is not None else ref_now.year
+
+    def _suffix_part(rel: str, following: str) -> str:
+        _, part = _REL_TOKEN_SPEC[rel]
+        if not part:
+            return ""
+        if _PART_FOLLOW_RE[part].match(following):
+            return ""
+        return part
+
+    def _repl_paren(match: re.Match[str]) -> str:
+        rel = match.group("rel")
+        month, day = int(match.group("m")), int(match.group("d"))
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            return match.group(0)
+        year = int(match.group("y")) if match.group("y") else default_year
+        extra = (match.group("extra") or "").strip()
+        iso = f"{year:04d}-{month:02d}-{day:02d}"
+        base = f"{iso}（{extra}）" if extra else iso
+        return base + _suffix_part(rel, text[match.end():])
+
+    out = _REL_BEFORE_PAREN_DATE_RE.sub(_repl_paren, text)
+
+    def _repl_iso(match: re.Match[str]) -> str:
+        rel = match.group("rel")
+        return match.group("date") + _suffix_part(rel, out[match.end():])
+
+    out = _REL_BEFORE_ISO_DATE_RE.sub(_repl_iso, out)
+
+    def _repl_date_paren_rel(match: re.Match[str]) -> str:
+        rel = match.group("rel")
+        extra = (match.group("extra") or "").strip()
+        base = f"{match.group('date')}（{extra}）" if extra else match.group("date")
+        return base + _suffix_part(rel, out[match.end():])
+
+    out = _DATE_WITH_PAREN_REL_RE.sub(_repl_date_paren_rel, out)
+
+    if target_date is not None:
+        target_iso = target_date.isoformat()
+        target_mmdd = target_iso[5:]
+        already_has_target = target_mmdd in time_details(out)["dates"]
+        late_night_end = env_int("VIOLET_LATE_NIGHT_END_HOUR", 5)
+
+        def _repl_bare(match: re.Match[str]) -> str:
+            rel = match.group("rel")
+            offset, _ = _REL_TOKEN_SPEC[rel]
+            part = _suffix_part(rel, out[match.end():])
+            day_diff = (target_date - ref_now.date()).days
+            if day_diff == offset:
+                return target_iso + part
+            if ref_now.hour < late_night_end and offset == 1 and target_date == ref_now.date():
+                return target_iso + part
+            if offset >= 0 and not already_has_target:
+                return target_iso + part
+            resolved = (ref_now.date() + timedelta(days=offset)).isoformat()
+            return resolved + part
+
+        out = _BARE_REL_RE.sub(_repl_bare, out)
+
+    return out
+
+
 def event_time_label(value: str | None) -> str | None:
     """How an event time is shown to the models: the clock only when it is known."""
     if not value:

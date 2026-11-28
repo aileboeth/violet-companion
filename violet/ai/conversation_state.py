@@ -43,6 +43,13 @@ def memory_topic_key(memory_id: int) -> str:
 LIFE_TOPIC = "violet_life"
 # The user asking about Violet herself ("你最近在干嘛", "你呢" ...).
 ASK_ABOUT_VIOLET_RE = re.compile(r"(你最近|你在干嘛|你在干什么|你在做什么|你呢|你今天|你这几天|你周末|你平时|你在看|你在听|你在读|你喜欢|你过得)")
+# Sarcastic or annoyed pushback to Violet broadcasting daily/life items ("你的生活可真丰富多彩啊", "天天汇报", "少发点日常").
+LIFE_PUSHBACK_RE = re.compile(
+    r"生活.{0,4}丰富|"
+    r"(?:真|好|挺)悠闲|"
+    r"天天(?:汇报|播报|发日常|报告)|"
+    r"(?:少|别|不要|不用)(?:老|总|天天)?(?:发|报|汇报|说)(?:点|些|那么多)?日常"
+)
 
 
 def life_topic_key(event_id: int) -> str:
@@ -100,16 +107,45 @@ class TopicTracker:
         """
         category = classify_reply(text)
         pending = [m for m in self.db.list_topic_mentions(sources=VIOLET_SOURCES, limit=200) if m["user_engaged"] is None]
+        life_pushback = bool(LIFE_PUSHBACK_RE.search(text or ""))
         value = {"engaged": ENGAGED, "disengaged": DISENGAGED, "neutral": NEUTRAL}[category]
+        life_cooled = False
         if pending:
-            self.db.execute(
-                f"UPDATE topic_mentions SET user_engaged = ?, evaluated_at = ? WHERE id IN ({', '.join('?' for _ in pending)})",
-                (value, self.db.now(), *[m["id"] for m in pending]),
-            )
-        user_initiated = not pending and self._starts_new_conversation()
+            now_iso = self.db.now()
+            life_ids = [
+                m["id"] for m in pending
+                if life_pushback and (
+                    m.get("source") == "violet_life"
+                    or m.get("topic_key") in (LIFE_TOPIC, "daily_share", "life_share")
+                    or str(m.get("topic_key") or "").startswith("life:")
+                )
+            ]
+            other_ids = [m["id"] for m in pending if m["id"] not in set(life_ids)]
+            if life_ids:
+                self.db.execute(
+                    f"UPDATE topic_mentions SET user_engaged = ?, evaluated_at = ? WHERE id IN ({', '.join('?' for _ in life_ids)})",
+                    (DISENGAGED, now_iso, *life_ids),
+                )
+                life_cooled = True
+            if other_ids:
+                self.db.execute(
+                    f"UPDATE topic_mentions SET user_engaged = ?, evaluated_at = ? WHERE id IN ({', '.join('?' for _ in other_ids)})",
+                    (value, now_iso, *other_ids),
+                )
+            if life_ids and not other_ids:
+                category = "disengaged"
+        if life_pushback and (life_cooled or self.db.list_topic_mentions(topic_key=LIFE_TOPIC, sources=VIOLET_SOURCES, limit=1)):
+            # Sarcastic/annoyed pushback ("你的生活可真丰富多彩啊" / "天天汇报" / "少发点日常") immediately cools LIFE_TOPIC.
+            threshold = env_int("VIOLET_TOPIC_COOLING_THRESHOLD", 2)
+            missing = max(0, threshold - self.topic_state(LIFE_TOPIC)["unengaged"])
+            for _ in range(missing):
+                self.db.add_topic_mention(LIFE_TOPIC, "violet_life", user_engaged=DISENGAGED)
+            if not pending:
+                category = "disengaged"
+        user_initiated = not pending and not life_pushback and self._starts_new_conversation()
         # 2026-11-23: a follow-up turn right after Violet replied (nothing pending) means the user is
         # actively conversing even if the message is short, so reset the cold streak.
-        continued_chat = not pending and not user_initiated and self._in_active_exchange()
+        continued_chat = not pending and not user_initiated and not life_pushback and self._in_active_exchange()
         if category != "disengaged" or user_initiated or continued_chat:
             self.db.set_proactive_setting(LAST_ENGAGED_KEY, self.db.now())
         return {"category": category, "user_initiated": user_initiated, "continued_chat": continued_chat,

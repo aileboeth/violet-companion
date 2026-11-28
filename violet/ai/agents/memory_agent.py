@@ -23,7 +23,7 @@ from ai.conversation_state import TopicTracker
 from ai.memory_model import mentions_topic, touches_topic
 from ai.memory_model import (
     ENDED_PROGRESS, EVENT_PROGRESS, INTENT_LABELS, INTENT_LEVELS, KIND_LABELS, PROGRESS_LABELS, EventTimeMismatch,
-    condition_clause, invented_part_clock, parse_time,
+    condition_clause, invented_part_clock, normalize_relative_dates, parse_time,
     recall_search_text, resolve_event_time, sounds_conditional,
 )
 from ai.onboarding import OnboardingPlanner
@@ -61,7 +61,7 @@ MEMORY_RULES = """【记忆系统规则（代码强制执行，优先于前文�
    - background：普通聊天背景，价值低，很快过期。
    - 用户此刻 / 今天的状态（在哪、在做什么、方不方便、请假或不去某节课）不属于这三类，不用 save_memory：用 set_situation（见用户档案规则 3）。
 2. 记忆内容只写用户原话里的事实，不要写“适合鼓励/需要关心/记得追问”之类的行动建议，也不要把 Violet 回复里随口发挥或添油加醋的细节写进或覆盖已有记忆。事件不会自动变成待跟进任务。
-3. 时间一律写成绝对时间：用 event_time（ISO），或 event_date（today/tomorrow/YYYY-MM-DD）+ event_clock（HH:MM）。不要在内容里只写“明天”。
+3. 时间一律写成绝对时间：用 event_time（ISO），或 event_date（today/tomorrow/YYYY-MM-DD）+ event_clock（HH:MM）。内容里禁止出现“今天/明天/后天/昨晚/今晚/明早”等相对时间词，一律直接写具体日期（如 2026-11-28 周六）。
 4. 用户提到已有事件的新进展或结果（例如“服务器修好了”“答辩结束了”“面试取消了”“考试改到下周了”）：
    - 先判断它是不是“未结束的事件”列表里的某一件。列表里的 id 可以直接用于 update_event_progress，不需要先 query_memory；
    - 列表里没有，再用 query_memory 查找；query_memory 返回空，不代表列表里的事件不存在；
@@ -143,7 +143,7 @@ PROFILE_RULES = """【用户档案规则（代码强制执行）】
 6. 健康、财务、宗教、政治、联系方式、证件号、精确住址等敏感信息不要保存（系统也会拒绝）。
 7. Violet 回复里提到的 Violet 自己的生活（看书、听歌、记笔记等）是她的虚拟生活，不是用户的经历，不要保存成用户记忆或档案（系统也会拒绝）。
 8. 网上查到的新闻、文章内容是外部资料，不是用户的经历，不要保存成用户记忆（系统也会拒绝）。
-9. 角色正在进行的虚拟故事线（剧情风波、虚构配角/地点/物件，以及用户顺着角色故事线给出的安慰、陪伴承诺或剧情地点约定）由故事场记单独记录，绝不要写入用户的 event_memories 或 user_situations；只保存真正属于用户自己现实生活的事实、事件、计划与状态。"""
+9. 角色正在进行的虚拟故事线（她自己虚构的剧情风波、虚构配角/地点/物件，以及用户顺着角色故事线给出的安慰、陪伴承诺或剧情地点约定）由故事场记单独记录，绝不要写入用户的 event_memories 或 user_situations；但用户自己亲口说的真实家人/亲戚、真实行程、工作学业或朋友（哪怕故事线里也涉及家人/亲戚元素）必须照常保存，绝不要误判成故事线忽略。"""
 
 
 def her_name() -> str:
@@ -491,6 +491,14 @@ class MemoryAgent(BaseAgent):
                 return _dumps({"ok": False, "error": "related_to 无效"})
             if rejected:
                 return rejected
+        resolved_event_time = self._resolve_event_time(args)
+        norm_event_time = resolved_event_time
+        if norm_event_time is None and args.get("related_to") is not None:
+            try:
+                norm_event_time = (violetdb.get_event_memory(int(args["related_to"])) or {}).get("event_time")
+            except (TypeError, ValueError):
+                norm_event_time = None
+        summary = normalize_relative_dates(summary, norm_event_time, parse_time(violetdb.now()))
         ledger = self._decision_ledger()
         try:
             result = violetdb.save_event_memory(
@@ -499,7 +507,7 @@ class MemoryAgent(BaseAgent):
                 kind=kind,
                 progress=progress,
                 happened_at=args.get("happened_at"),
-                event_time=self._resolve_event_time(args),
+                event_time=resolved_event_time,
                 valid_until=args.get("valid_until"),
                 importance=float(args.get("importance", 1.0)),
                 emotional_weight=float(args.get("emotional_weight", 1.0)),
@@ -604,6 +612,8 @@ class MemoryAgent(BaseAgent):
         rejected = self._confirmed_guard("event_memories", memory_id, args.get("evidence"))
         if rejected:
             return rejected
+        existing = violetdb.get_event_memory(memory_id) or {}
+        summary = normalize_relative_dates(summary, existing.get("event_time"), parse_time(violetdb.now()))
         try:
             memory = violetdb.apply_event_update(
                 memory_id, content=summary,
@@ -643,8 +653,11 @@ class MemoryAgent(BaseAgent):
         unsettled = self._settle_guard(memory_id, progress, args.get("evidence"))
         if unsettled:
             return unsettled
-        settles = (violetdb.get_event_memory(memory_id) or {}).get("intent_level") in ("conditional", "wish") \
+        existing = violetdb.get_event_memory(memory_id) or {}
+        settles = existing.get("intent_level") in ("conditional", "wish") \
             and progress in ("planned", "ongoing", "done")
+        if content:
+            content = normalize_relative_dates(content, existing.get("event_time"), parse_time(violetdb.now()))
         # phase 9.1 (A7): progress of a user-confirmed memory may change; its wording only with the user's words
         content_kept = bool(content) and self._confirmed_guard("event_memories", memory_id, args.get("evidence")) is not None
         try:
@@ -682,6 +695,7 @@ class MemoryAgent(BaseAgent):
         # the user's own words of this turn make the corrected content confirmed (phase 9.1)
         source = "user_confirmed" if self._users_words(args.get("evidence")) else "user_correction"
         before = violetdb.get_event_memory(memory_id)
+        corrected = normalize_relative_dates(corrected, (before or {}).get("event_time"), parse_time(violetdb.now()))
         try:
             memory = violetdb.correct_event_memory(memory_id, corrected, reason=args.get("reason"),
                                                 progress=progress, source_turn_id=self._turn_id(), source=source,
@@ -912,7 +926,9 @@ class MemoryAgent(BaseAgent):
         cast_part = f"（相关人物/要素：{'、'.join(cast[:6])}）" if cast else ""
         return (
             f"【排除虚构故事线】当前正在进行的虚拟故事线「{title}」{cast_part}"
-            "由故事场记单独记录，绝不要把围绕该故事线的剧情、安慰承诺或虚构地点写入用户的 event_memories 或 user_situations。"
+            "由故事场记单独记录：仅排除角色自己虚构故事线里的剧情事件、虚构配角/地点以及用户顺着剧情给出的安慰或剧情地点约定，"
+            "绝不要把这些虚构剧情写入用户的 event_memories 或 user_situations；"
+            "但用户自己亲口说的现实生活里的真实家人/亲戚、真实行程、工作学业或朋友（哪怕故事线里也有家人/亲戚元素），必须照常记录，绝不要误当成故事线丢弃。"
         )
 
     def build_context_messages(

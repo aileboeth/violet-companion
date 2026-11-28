@@ -35,20 +35,27 @@ logger = logging.getLogger("violet.story")
 
 # Hard safety redline check for director-generated story drafts (never allow self-harm, stalking, or tragic BE)
 _UNSAFE_STORY_RE = re.compile(
-    r"(伤害自己|自伤|自残|轻生|自杀|割腕|跳楼|不想活|消失给你看|跟踪|窃听|偷窥|下药|囚禁|绑架|绝症|车祸身亡"
+    r"(伤害自己|自伤|自残|轻生|自杀|割腕|跳楼|不想活|消失给你看|跟踪|窃听|偷窥|下药|囚禁|(?<!道德)(?<!情感)(?<!亲情)(?<!情绪)绑架|绝症|车祸身亡"
     r"|偷翻[^，。！？；\n]{0,4}手机|翻看?(?:他|她|对方)(?:的)?手机|偷看[^，。！？；\n]{0,4}聊天记录"
     r"|删掉[^，。！？；\n]{0,6}(?:好友|朋友)|拉黑[^，。！？；\n]{0,6}(?:好友|朋友)"
     r"|把[^，。！？；\n]{0,6}(?:好友|朋友)[^，。！？；\n]{0,4}(?:删掉|删除|拉黑)|不许[^，。！？；\n]{0,6}来往"
     r"|不知道(?:自己)?会做出?什么)"
 )
 _NEGATION_RE = re.compile(
-    r"(严禁|绝不|不得|禁止|不要|不出现|避免|不写|杜绝|切忌)"
+    r"(?:绝不|严禁|不得(?!不)|禁止|不要|不出现|避免|不写|杜绝|切忌|不)"
 )
-_CLAUSE_BREAK_RE = re.compile(r"[，,。！？!?；;\n]")
+_CLAUSE_BREAK_RE = re.compile(r"[，,。！？!?；;…\n]")
 _NEGATION_BREAK_RE = re.compile(
     r"(否则|不然|要不然|威胁(?:对方|他|她|你|我|说|称|要|逼)|打算|准备|决定|悄悄|偷偷|竟然|居然|反而|但是|但|却|就会|于是)"
 )
+_BARE_BU_COND_BEFORE_RE = re.compile(r"(?:如果|要是|假如|倘若|万一|一旦|只要|哪怕|就算|趁|因为|由于)")
+_BARE_BU_STEM_BEFORE_RE = re.compile(r"(?:受|忍|禁|情|免|顾|管|怪|说|来|得|舍|恨|岂|莫)$")
+_BARE_BU_NONPROHIB_TAIL_RE = re.compile(
+    r"^(?:了|住|及|自禁|得不|注意|留意|在|回|理|答|肯|愿|想|敢|甘|爽|开心|高兴|舒服|耐烦|放心|信任|顾|管|论|惜|择|知|懂|够|免|禁|行|好|对|听|给)"
+)
+_BARE_BU_BREAK_RE = re.compile(r"(?:就|才|便|所以|于是)")
 _BOUNDARY_FIELD_KEYS = frozenset({"reveal_boundary", "reveal_limit"})
+_WEEKDAYS = "一二三四五六日"
 
 _NEXT_STATUS = {
     "seeded": "active",
@@ -56,9 +63,35 @@ _NEXT_STATUS = {
     "climax": "resolved",
 }
 
+_SEED_CAST_ENTITY_RE = re.compile(
+    r"[一-鿿]{0,4}(?:老宅|本家|家族|助理|联姻|陌生号码|旧票根|票根|车票|便签|"
+    r"生父|亲戚|租房备忘录|备忘录|单间|奖学金|后街老店|老铺子?|老店|房租|合作方|"
+    r"交换名额|交流名额|社团企划|社团|骨干|竞赛入围|竞赛|旧书店|书店|店主|书架|"
+    r"夹页信|手写信|独立专栏|专栏|随笔|草稿|电话|短信|来电|通知|合同|请柬|邀请函|学长|学姐|房东)"
+)
+_SEED_CAST_STOP = frozenset({
+    "对方", "自己", "家里", "平时", "故事", "事情", "朋友", "同学", "学校",
+    "普通", "生活", "时间", "消息", "手机", "风波", "真心", "催促", "外人",
+})
+
+
+def _format_current_date(now_dt: datetime) -> str:
+    return f"{now_dt.strftime('%Y-%m-%d')} 周{_WEEKDAYS[now_dt.weekday()]} {now_dt.strftime('%H:%M')}"
+
 
 def _director_model_name() -> str:
-    return env_str("VIOLET_DECISION_MODEL", "").strip() or env_str("CHAT_LLM_MODEL", "").strip()
+    return (
+        env_str("VIOLET_DECISION_MODEL", "").strip()
+        or env_str("MEMORY_LLM_MODEL", "").strip()
+        or env_str("CHAT_LLM_MODEL", "").strip()
+    )
+
+
+def _director_fallback_model() -> str:
+    return (
+        env_str("MEMORY_LLM_FALLBACK_MODEL", "").strip()
+        or env_str("CHAT_LLM_FALLBACK_MODEL", "").strip()
+    )
 
 
 def _is_negated_match(text: str, start: int, *, lookback: int = 18) -> bool:
@@ -71,10 +104,22 @@ def _is_negated_match(text: str, start: int, *, lookback: int = 18) -> bool:
     neg_matches = list(_NEGATION_RE.finditer(prefix))
     if not neg_matches:
         return False
-    tail = prefix[neg_matches[-1].end():]
-    if _NEGATION_BREAK_RE.search(tail):
-        return False
-    return True
+    for m in reversed(neg_matches):
+        token = m.group(0)
+        tail = prefix[m.end():]
+        if _NEGATION_BREAK_RE.search(tail):
+            continue
+        if token == "不":
+            before = prefix[:m.start()]
+            if (
+                _BARE_BU_COND_BEFORE_RE.search(before)
+                or _BARE_BU_STEM_BEFORE_RE.search(before)
+                or _BARE_BU_NONPROHIB_TAIL_RE.search(tail)
+                or _BARE_BU_BREAK_RE.search(tail)
+            ):
+                continue
+        return True
+    return False
 
 
 def _safe_text(text: str, *, boundary_field: bool = False) -> bool:
@@ -96,13 +141,48 @@ def _safe_nested(obj: Any, *, _field_key: str = "") -> bool:
     return True
 
 
+def _extract_seed_cast(title: str, premise: str) -> list[str]:
+    """Deterministically extract story-specific entities/props from seed title & premise for fallback outlines."""
+    found: list[str] = []
+
+    def _add(item: str) -> None:
+        cleaned = re.sub(r"^[的与和在把被向给对从由用拿将里前中后]+", "", (item or "").strip())
+        cleaned = cleaned.strip("“”\"'‘’「」『』（）()《》·，。！？；： ")
+        if len(cleaned) < 2 or len(cleaned) > 20 or cleaned in _SEED_CAST_STOP:
+            return
+        if any(cleaned == existing or cleaned in existing for existing in found):
+            return
+        found.append(cleaned)
+
+    for source in (title or "", premise or ""):
+        for m in _SEED_CAST_ENTITY_RE.finditer(source):
+            _add(m.group(0))
+            if len(found) >= 5:
+                return found
+    for chunk in re.split(r"[，。、！？；：\s“”\"'（）()《》与和的]+", title or ""):
+        _add(chunk)
+        if len(found) >= 5:
+            return found
+    if not found and (title or "").strip():
+        found.append((title or "").strip()[:24])
+    return found[:5]
+
+
+def _fallback_next_turn_brief(title: str, open_hook: str) -> str:
+    hint = (open_hook or title or "").strip()[:48]
+    if hint:
+        return f"先照常聊日常，只偶露一丝心不在焉（{hint}），等对方关心再松口"[:120]
+    return "先照常聊日常，只偶露一丝心不在焉，等对方关心再慢慢松口"
+
+
 def _fallback_outline_from_seed(
     title: str, premise: str, open_hook: str, he_direction: str
 ) -> dict[str, Any]:
     """Build a crisp 4-act adaptable outline when LLM is unavailable or omits acts."""
     return normalize_outline(
         {
-            "premise_cast": [],
+            "is_fallback": True,
+            "premise_cast": _extract_seed_cast(title, premise),
             "acts": [
                 {
                     "act": 1,
@@ -181,7 +261,12 @@ def _merge_revised_acts(
             cur["stage"] = stage
         cur["revised"] = True
         by_num[num] = cur
-    merged = {"premise_cast": list(base.get("premise_cast") or []), "acts": [by_num[k] for k in sorted(by_num)]}
+    merged: dict[str, Any] = {
+        "premise_cast": list(base.get("premise_cast") or []),
+        "acts": [by_num[k] for k in sorted(by_num)],
+    }
+    if base.get("is_fallback") and not revised_in:
+        merged["is_fallback"] = True
     return normalize_outline(merged, current_act=current_act, arc_status=target_status)
 
 
@@ -196,7 +281,8 @@ class StoryDirector:
         if not model:
             return None
         cfg = pace_params()
-        timeout = max(60.0, min(180.0, env_float("LLM_REQUEST_TIMEOUT_SECONDS", 60.0)))
+        timeout = max(120.0, min(180.0, env_float("LLM_REQUEST_TIMEOUT_SECONDS", 120.0)))
+        fallback = _director_fallback_model()
         return AuxLLM(
             self.db,
             AuxLLMConfig(
@@ -208,6 +294,8 @@ class StoryDirector:
                 max_attempts=2,
                 max_calls_per_day=int(cfg["max_calls_per_day"]),
                 max_tokens_per_day=45000,
+                reasoning_effort="low",
+                fallback_model=fallback if fallback != model else "",
             ),
         )
 
@@ -287,13 +375,30 @@ class StoryDirector:
             "living_constraints": (d.get("living_constraints") or [])[:3],
         }
 
-    def _llm_new_arc(self, mode: str, seed: dict[str, Any] | None) -> dict[str, Any] | None:
+    def _llm_new_arc(
+        self,
+        mode: str,
+        seed: dict[str, Any] | None,
+        *,
+        now_iso: str | None = None,
+        exclude_arc_id: int | None = None,
+    ) -> dict[str, Any] | None:
         llm = self._aux()
         if llm is None or not llm.budget_left():
             return None
+        ts = now_iso or self.db.now()
+        now_dt = parse_time(ts) or now_local()
         pref = story_preference()
-        past_titles = [a["title"] for a in self.store.list_arcs(limit=8)]
-        past_memories = [a["resolved_summary"] for a in self.store.recent_resolved(limit=4) if a.get("resolved_summary")]
+        past_titles = [
+            a["title"]
+            for a in self.store.list_arcs(limit=8)
+            if exclude_arc_id is None or int(a.get("id") or 0) != int(exclude_arc_id)
+        ]
+        past_memories = [
+            a["resolved_summary"]
+            for a in self.store.recent_resolved(limit=4)
+            if a.get("resolved_summary")
+        ]
         tone_desc = (
             "偏都市小说感：允许原生家庭风波、豪门/家族压力、身世秘密、校园/职场暗涌与情感拉扯，有戏剧张力"
             if mode == "drama"
@@ -304,22 +409,28 @@ class StoryDirector:
             f"题材风格：{tone_desc}。\n"
             "硬性红线：绝不出现自伤/轻生/威胁、跟踪窃听、非法暴力、绝症车祸身亡或悲剧 BE；绝不替用户编造用户自己的行为；"
             "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；不与人设职业/学生身份冲突。\n"
+            "时间与连续性红线：\n"
+            "1. 严格对照 payload 中的 current_date（当前本地日期与星期几），严禁编造未来日期或未来星期几的已发生伏笔/钩子（例如今天是周五时，绝不可在 open_hook 或第1幕里写“周六傍晚……”或“明天已经……”；开场伏笔必须落在当前时间及之前）。\n"
+            "2. past_shared_memories 中的内容均为已彻底完结的旧篇章，新故事线严禁把已解决的旧矛盾、旧危机或旧反派再次拉回来当新阻碍。\n"
+            "3. premise_cast 仅用于本条故事线专属的新配角或关键剧情道具，严禁重复人设 self_description 里的常驻随身饰品或外貌习惯（如腕戴旧发绳、常抱的笔记本等），也严禁在 open_hook / next_turn_brief 里安排“攥着发绳/按灭屏幕/低头看手机/指尖发凉”等小说式动作舞台指令。\n"
             "分幕结构要求：第1幕 stage='seeded'（轻伏笔不剧透）→ 中间 1-2 幕 stage='active'（露馅与波折升级，留给用户参与空间）→ 倒数第2幕 stage='climax'（关键抉择高潮）→ 最后1幕 stage='resolved'（温暖 HE 收束）。\n"
             "只输出一个 JSON 对象：\n"
             '{"title": "简短标题(<=20字)", "premise": "后台暗线设定(<=180字)", '
-            '"open_hook": "第1幕开场轻伏笔(<=90字，初期不直接剧透)", '
+            '"open_hook": "第1幕开场轻伏笔(<=90字，初期不直接剧透，严格落在当前时间及之前)", '
             '"he_direction": "预期的温暖 Happy Ending 收束方向(<=90字)", '
             '"next_turn_brief": "给第1幕开场聊天的简短导演提醒(<=65字)", '
-            '"premise_cast": ["关键配角或关键道具1(<=35字)", "关键配角或道具2"], '
+            '"premise_cast": ["本条故事线专属配角或关键道具1(<=35字，不重复人设常驻饰品)", "专属配角或道具2"], '
             '"acts": [{"act": 1, "stage": "seeded", "title": "幕标题(<=16字)", "summary": "本幕核心进展(<=90字)", '
             '"reveal_boundary": "本幕最多说到哪一步/禁剧透红线(<=60字)", "trigger": "触发进入下一幕的条件(<=50字)"}]}'
         )
         payload: dict[str, Any] = {
+            "current_date": _format_current_date(now_dt),
             "persona": self._persona_brief(),
             "mode": mode,
             "user_preference": pref or "无特殊限制（HE 即可）",
             "avoid_repeat_titles": past_titles,
-            "past_shared_memories": past_memories,
+            "past_shared_memories_note": "以下为已彻底完结的旧篇章（新故事线严禁把已解决的旧矛盾再次拉回来当新阻碍）",
+            "past_shared_memories": [f"[已彻底完结的旧篇章] {m}" for m in past_memories],
             "recent_chat": self._recent_chat_snippet(6),
         }
         if seed:
@@ -359,6 +470,8 @@ class StoryDirector:
         )
         if not outline.get("acts"):
             outline = _fallback_outline_from_seed(title, premise, hook, he)
+            if not brief:
+                brief = _fallback_next_turn_brief(title, hook)
         return {
             "title": title,
             "premise": premise,
@@ -379,10 +492,17 @@ class StoryDirector:
         llm = self._aux()
         if llm is None or not llm.budget_left():
             return None
+        ts = now_iso or self.db.now()
+        now_dt = parse_time(ts) or now_local()
+        past_memories = [
+            a["resolved_summary"]
+            for a in self.store.recent_resolved(limit=4)
+            if a.get("resolved_summary") and int(a.get("id") or 0) != int(arc.get("id") or 0)
+        ]
         if target_status == "resolved":
             system = (
                 "你是故事导演，负责将当前剧情线温和、自然地收束为【温暖的 Happy Ending】。\n"
-                "必须尊重已坐实的剧情节点和大纲伏笔以及对方的态度/建议，不吃书、不突兀、不悲剧。\n"
+                "必须尊重已坐实的剧情节点和大纲伏笔以及对方的态度/建议，严格对齐 current_date 当天时间线，不吃书、不突兀、不悲剧。\n"
                 "只输出 JSON：{\"final_beat\": \"收束节点事实(<=55字)\", "
                 "\"resolved_summary\": \"浓缩成1句以后两人都会记得的共同回忆(<=55字)\"}"
             )
@@ -396,19 +516,23 @@ class StoryDirector:
                 f"你是故事导演，负责对照完整分章大纲，把故事线自然推进到第 {target_act or 2} 幕（{stage_goal}）。\n"
                 "硬性规则：\n"
                 "1. 严格承接已坐实的 canon_beats 与对方态度 user_role，绝不吃书；"
-                "绝不出现自伤/轻生/跟踪/暴力/悲剧死亡；不替用户编造行为或回应。\n"
-                "2. new_beat 只能写符合当前同一天时间线的【幕后客观小事件/外部触发】（如她刚收到新短信或刚挂掉电话）；"
+                "绝不出现自伤/轻生/跟踪/暴力/悲剧死亡；不替用户编造行为或回应；"
+                "已彻底完结的旧篇章（past_shared_memories）严禁把已解决的旧矛盾或旧反派再次拉回当前故事线当新阻碍。\n"
+                "2. 严格对齐 current_date 对应的当天日期与星期几：new_beat 只能写落在当前时间及之前的【幕后客观小事件/外部触发】（如她刚收到新短信或刚挂掉电话）；"
+                "严禁编造未来星期几的已发生钩子（如今天是周五时绝不可写“周六傍晚……”），"
                 "绝不可提前写成她已经向对方坦白、发了文件或对方已经回应，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可，"
                 "也绝不可在连续聊天中强行跳到“次日/第二天/隔天清晨”；"
                 "若此刻尚无新的幕后外部事件、只需引导下一轮由她亲口展开，必须将 new_beat 设为空字符串 \"\"。\n"
-                f"3. 如果对方的真实选择让第 {target_act or 2} 幕及后续未发生的几幕需要微调，可在 revised_future_acts 中局部改写（仍须保证温暖 HE）；不需要改写就给空数组 []。\n"
+                "3. 严禁在 open_hook / next_turn_brief 里安排“攥着发绳/按灭屏幕/低头看手机/指尖发凉”等小说式动作舞台指令，只交代心理悬念与沟通方向。\n"
+                f"4. 如果对方的真实选择让第 {target_act or 2} 幕及后续未发生的几幕需要微调，可在 revised_future_acts 中局部改写（仍须保证温暖 HE）；不需要改写就给空数组 []。\n"
                 "只输出 JSON：{\"new_beat\": \"符合当前时间线的幕后外部小触发(无则空串，<=55字)\", "
                 "\"open_hook\": \"此刻她心里的悬念或情绪锚点(<=90字)\", "
                 "\"next_turn_brief\": \"给下一轮聊天层的简短导演提示(<=70字)\", "
                 "\"revised_future_acts\": []}"
             )
-        payload = {
-            "current_time": str(now_iso or self.db.now())[:16],
+        payload: dict[str, Any] = {
+            "current_time": str(ts)[:16],
+            "current_date": _format_current_date(now_dt),
             "persona": self._persona_brief(),
             "arc": {
                 "title": arc["title"],
@@ -426,6 +550,9 @@ class StoryDirector:
             },
             "recent_chat": self._recent_chat_snippet(8),
         }
+        if past_memories:
+            payload["past_shared_memories_note"] = "以下为已彻底完结的旧篇章（新故事线严禁把已解决的旧矛盾再次拉回来当新阻碍）"
+            payload["past_shared_memories"] = [f"[已彻底完结的旧篇章] {m}" for m in past_memories]
         try:
             out = llm.complete_json([
                 {"role": "system", "content": system},
@@ -444,6 +571,38 @@ class StoryDirector:
     # ------------------------------------------------------------------
     # Public actions
     # ------------------------------------------------------------------
+    def _try_upgrade_fallback_outline(self, arc: dict[str, Any], ts: str) -> dict[str, Any] | None:
+        llm = self._aux()
+        if llm is None or not llm.budget_left():
+            return None
+        arc_key = str(arc.get("arc_key") or "")
+        seed_key = arc_key[5:] if arc_key.startswith("seed:") else arc_key
+        blueprint = next((s for s in self.core.story_seeds if str(s.get("key") or "") == seed_key), None)
+        if blueprint is None:
+            blueprint = {
+                "title": arc.get("title") or "",
+                "premise": arc.get("premise") or "",
+                "initial_hook": arc.get("open_hook") or "",
+                "he_direction": arc.get("he_direction") or "",
+            }
+        draft = self._llm_new_arc(
+            effective_mode(self.core),
+            blueprint,
+            now_iso=ts,
+            exclude_arc_id=arc["id"],
+        )
+        if draft and not (draft.get("outline") or {}).get("is_fallback"):
+            upgraded = self.store.append_update(
+                arc["id"],
+                outline=draft["outline"],
+                open_hook=(draft.get("open_hook") or None) if not arc.get("revealed_beats") else None,
+                next_turn_brief=draft.get("next_turn_brief") or None,
+                now=ts,
+            )
+            return {"outcome": "upgraded_outline", "arc_id": arc["id"], "arc": upgraded}
+        self.db.execute("UPDATE story_arcs SET updated_at = ? WHERE id = ?", (ts, int(arc["id"])))
+        return None
+
     def start_new_arc(
         self,
         *,
@@ -476,13 +635,25 @@ class StoryDirector:
                     return {"outcome": "cooldown"}
 
         used = self.store.used_seed_keys()
-        seeds = [
+        unused_seeds = [
             s for s in self.core.story_seeds
             if str(s.get("key") or "") not in used
             and (mode == "drama" or str(s.get("tone") or "drama") == "light")
         ]
+        cur_stage = self._current_stage_index()
+        if force:
+            seeds = list(unused_seeds)
+        else:
+            seeds = [
+                s for s in unused_seeds
+                if cur_stage >= max(0, int(s.get("stage_min") or 0) - 1)
+                and not (cur_stage == 0 and int(s.get("stage_min") or 0) >= 2)
+            ]
+            seeds.sort(key=lambda s: 0 if int(s.get("stage_min") or 0) <= cur_stage else 1)
+            if not prefer_free and unused_seeds and not seeds:
+                return {"outcome": "stage_gated", "cur_stage": cur_stage}
         chosen_seed = None if (prefer_free or not seeds) else seeds[0]
-        draft = self._llm_new_arc(mode, chosen_seed)
+        draft = self._llm_new_arc(mode, chosen_seed, now_iso=ts)
 
         if draft:
             arc_key = f"seed:{chosen_seed['key']}" if chosen_seed else f"free:{ts[:19]}"
@@ -522,6 +693,7 @@ class StoryDirector:
                 open_hook=seed_hook,
                 outline=_fallback_outline_from_seed(seed_title, seed_premise, seed_hook, seed_he),
                 current_act=1,
+                next_turn_brief=_fallback_next_turn_brief(seed_title, seed_hook),
                 status="seeded",
                 now=ts,
             )
@@ -611,7 +783,7 @@ class StoryDirector:
         arc = self.store.get(arc_id) if arc_id is not None else self.store.active_arc()
         if not arc or arc["status"] not in _NEXT_STATUS:
             return {"outcome": "no_active_arc"}
-        out = self._llm_advance(arc, "resolved")
+        out = self._llm_advance(arc, "resolved", now_iso=ts)
         final_beat = str((out or {}).get("final_beat") or "").strip() or (
             arc.get("he_direction") or f"和对方一起温暖化解了「{arc['title']}」"
         )[:75]
@@ -637,6 +809,14 @@ class StoryDirector:
         arc = self.store.active_arc()
         if not arc:
             return self.start_new_arc(force=False, now_iso=ts)
+
+        # Background upgrade for static fallback outlines once LLM recovers (30m cooldown).
+        if arc.get("status") == "seeded" and (arc.get("outline") or {}).get("is_fallback"):
+            updated_dt = parse_time(arc.get("updated_at") or arc.get("created_at"))
+            if updated_dt is None or (now_dt - updated_dt) >= timedelta(minutes=30):
+                upgraded = self._try_upgrade_fallback_outline(arc, ts)
+                if upgraded is not None:
+                    return upgraded
 
         # Never auto-advance an unengaged arc behind the user's back on wall-clock ticks.
         if int(arc.get("turns_engaged") or 0) == 0:
@@ -664,7 +844,7 @@ class StoryDirector:
         cfg = pace_params()
         threshold = max(1, int(cfg["chat_turns_to_advance"]))
         engaged = int(arc.get("turns_engaged") or 0)
-        should_step = bool(ready_hint) or (engaged >= threshold and engaged % threshold == 0)
+        should_step = bool(ready_hint) or engaged >= threshold
         if not should_step:
             return {"outcome": "steady", "arc_id": arc["id"]}
         # Climax resolves only when StoryRecorder explicitly saw resolution (resolved_now) or after sustained climax engagement.

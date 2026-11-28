@@ -196,8 +196,8 @@ CONSISTENCY_HINTS = {
     "identity_conflict": "与虚拟身份设定不符",
     "external_as_experience": "这是网上看到的外部资料，不是你的亲身经历，可以说“看到一篇文章说…”",
     "camera_claim": "图片是 AI 画的插画，不是照片，不能说是拍的、自拍或摄像头拍的",
-    # phase 8.9.4
-    "stale_weather": "对方这次没提天气，你也不知道现在的天气；以前聊到的天气是那时候的，别说成现在",
+    # phase 8.9.4 / 2026-11-28 (v0.7.83)
+    "stale_weather": "对方这次没提天气，你也不知道现实里的天气；不要自己编造天气，也别把以前聊到的天气说成现在",
     # phase 8.9.5
     "leaked_draft": "这一行混进了英文的草稿和分析，那不是给对方的话；只写要发给对方的消息",
     # 2026-11-13
@@ -229,8 +229,8 @@ def _certain(violations: list[Any]) -> list[Any]:
     return [v for v in violations if not is_uncertain(v)]
 
 
-def _review(guard, semantic, text: str) -> list[Any]:
-    violations = guard.check_reply(text)
+def _review(guard, semantic, text: str, user_message: str = "") -> list[Any]:
+    violations = guard.check_reply(text, user_message=user_message)
     if violations and semantic is not None:
         try:
             violations = semantic.review(violations)
@@ -240,7 +240,8 @@ def _review(guard, semantic, text: str) -> list[Any]:
 
 
 def guard_reply(content: str, regenerate=None, entity: str = "reply", turn_used_web: bool = False,
-                turn_used_schedule: bool = False, turn_sent_media: bool = False) -> tuple[str, list[Any]]:
+                turn_used_schedule: bool = False, turn_sent_media: bool = False,
+                user_message: str = "") -> tuple[str, list[Any]]:
     """Keep Violet's text consistent with her recorded life and persona (phase 4, 5A).
 
     1. rules (ai/consistency.py);
@@ -269,7 +270,7 @@ def guard_reply(content: str, regenerate=None, entity: str = "reply", turn_used_
         guard.turn_used_schedule = turn_used_schedule     # phase 9.4.2: "看了下你的课表" is this turn's lookup
         guard.turn_sent_media = turn_sent_media           # 2026-11-27: media/image actually sent in this turn
         semantic = SemanticGuard(violetdb)
-        violations = _review(guard, semantic, written(content))
+        violations = _review(guard, semantic, written(content), user_message=user_message)
     except Exception:
         logger.exception("consistency guard failed; reply not checked")
         return content, []
@@ -288,7 +289,7 @@ def guard_reply(content: str, regenerate=None, entity: str = "reply", turn_used_
             # a line the model left exactly as it was ignored the correction: out, as before. A sentence it did
             # rewrite is only cut when the rules are sure about it (_certain)
             ignored = {v.line for v in violations if v.line}
-            remaining = [v for v in _review(guard, semantic, written(retry))
+            remaining = [v for v in _review(guard, semantic, written(retry), user_message=user_message)
                          if v.line in ignored or v in _certain([v])]
             if not remaining:
                 return retry, violations
@@ -331,7 +332,7 @@ def enforce_follow_up_preference(user_message: str, content: str, regenerate=Non
         return content, {"rewritten": False, "reason": "empty_rewrite"}
     if follow_up_violation(retry, user_message, pref, previous_user):
         return content, {"rewritten": False, "reason": "rewrite_still_asks"}
-    checked, violations = guard_reply(retry)
+    checked, violations = guard_reply(retry, user_message=user_message)
     if violations or not checked.strip():
         return content, {"rewritten": False, "reason": "rewrite_failed_consistency"}
     return checked, {"rewritten": True, "reason": None}
@@ -649,6 +650,7 @@ def _run_pipeline(
             guard_flags = {
                 "turn_used_web": used("violet-web"),
                 "turn_sent_media": bool(chat_result.get("image_asset_ids")),
+                "user_message": user_message,
             }
             if used("violet-schedule"):
                 guard_flags["turn_used_schedule"] = True
@@ -802,6 +804,7 @@ def _run_proactive_pipeline(
             "restricted_topics": restricted,
             "proactive_note": event_context.get("proactive_note"),
             "phone_note": phone_note,
+            "event_context": event_context,
         },
     )
     raw_content = chat_result.get("content")

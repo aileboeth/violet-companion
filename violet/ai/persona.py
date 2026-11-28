@@ -53,6 +53,24 @@ def life_config() -> dict[str, Any]:
     return _load_json("life_config.json")[0]
 
 
+def merged_interests(config: dict[str, Any] | None = None,
+                     core_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Merge per-persona ``life_interests`` over shipped ``life_config.json['interests']``."""
+    cfg = config if config is not None else life_config()
+    merged = dict(cfg.get("interests") or {})
+    if core_data is None:
+        try:
+            core_data = PersonaCore.load().data
+        except Exception:                                   # noqa: BLE001
+            core_data = {}
+    own = core_data.get("life_interests") if isinstance(core_data, dict) else None
+    if isinstance(own, dict):
+        for key, spec in own.items():
+            if isinstance(spec, dict):
+                merged[str(key)] = spec
+    return merged
+
+
 class PersonaCore:
     def __init__(self, data: dict[str, Any], sha256: str, channel: str | None = None):
         self.data = data
@@ -347,12 +365,19 @@ class PersonaDynamics:
         self._revise(entry_id, "approve" if approve else "reject", entry["previous_value"], entry["value"], None, actor)
         return self.get(entry_id)
 
-    def render(self, limit: int = 5) -> str:
+    def render(self, limit: int = 5, persona_name: str | None = None) -> str:
         rows = self.active()[-limit:]
         if not rows:
             return ""
+        name = (persona_name or "").strip()
+        if not name:
+            try:
+                name = str((PersonaCore.load().data.get("identity") or {}).get("name") or "").strip()
+            except Exception:                               # noqa: BLE001
+                name = ""
+        name = name or "Violet"
         labels = {"preference": "最近的偏好", "temporary_interest": "这阵子的兴趣", "opinion": "目前的看法"}
-        lines = ["【Violet 最近慢慢形成的变化（有记录的原因）】"]
+        lines = [f"【{name} 最近慢慢形成的变化（有记录的原因）】"]
         for r in rows:
             lines.append(f"- {labels.get(r['category'], r['category'])}：{r['value']}（原因：{r['reason']}）")
         return "\n".join(lines)

@@ -523,7 +523,11 @@ def test_user_uninterested_in_eves_life_stops_life_shares(make_world):
         w.scheduler.tick()
         assert w.client.sent_texts[-1] == content
         say(w, "嗯")                                      # brush-off
-        age_everything(w.db, 4)
+        age_everything(w.db, 24)
+        w.db.execute(
+            "UPDATE life_events SET shared_with_user_at = ? WHERE shared_with_user_at IS NOT NULL",
+            ((datetime.fromisoformat(w.db.now()) - timedelta(hours=24)).isoformat(),),
+        )
         w.db.set_proactive_setting("last_engaged_user_turn_at", w.db.now())   # isolate from the cold streak rule
     third = happened(store, "反复听了一张老的爵士专辑", hours_ago=1, uid="u3")
     assert w.scheduler.tracker.topic_state("violet_life")["unengaged"] == 2
@@ -714,11 +718,12 @@ def test_daily_life_persists_happened_events_when_warmth_drops(tmp_path, violetd
     now = datetime(2026, 11, 19, 21, 30, tzinfo=tz_cn)
     monkeypatch.setattr(violetdb, "now", lambda: now.isoformat())
 
-    # High warmth (Stage 2 -> 3 items, no quiet day): materialize today's 3 items
+    # Materialize today's items (quiet_day_probability=0.0 ensures 1-2 items)
     pt.set_stage(None, 2)
     dl_warm = DailyLife(violetdb)
+    dl_warm.daily = {**dl_warm.daily, "quiet_day_probability": 0.0}
     warm_view = dl_warm.day(today, now)
-    assert len(warm_view["done"]) == 3 and not warm_view["quiet"]
+    assert 1 <= len(warm_view["done"]) <= 2 and not warm_view["quiet"]
     warm_ids = {int(e["id"]) for e in warm_view["done"]}
 
     # Warmth drops to 0 (explicit distance) and quiet_day_probability=1.0 makes plan_for() return []
@@ -832,21 +837,22 @@ def test_daily_life_skips_school_classes_on_weekends(tmp_path, violetdb, monkeyp
 
     monkeypatch.setenv("VIOLET_DAILY_LIFE", "1")
     pt.switch(violetdb, "stepsister", "keep")
-    pt.set_stage(None, 2)  # force 3 items/day, no quiet days
+    pt.set_stage(None, 2)
     dl = DailyLife(violetdb)
+    dl.daily = {**dl.daily, "quiet_day_probability": 0.0}
     tz_cn = timezone(timedelta(hours=8))
 
-    # Sample 10 consecutive weekends (20 Sat/Sun days): none may pick 早课 / 高数 / 上完课
+    # Sample 10 consecutive weekends (20 Sat/Sun days): none may pick 早课 / 高数 / 上完课 / weekday-only items
     start = date(2026, 10, 10)  # Saturday
     assert start.weekday() == 5
     for w in range(10):
         for offset in (0, 1):
             d = start + timedelta(days=w * 7 + offset)
             plan = dl.plan_for(d, tz_cn)
-            assert len(plan) == 3
+            assert 1 <= len(plan) <= 2
             for item in plan:
                 text = f"{item['done']} {item['doing']}"
-                assert not any(tok in text for tok in ("早课", "高数", "上完课")), (d, item)
+                assert not any(tok in text for tok in ("早课", "高数", "上完课", "便当", "小组作业")), (d, item)
 
 
 def test_onboarding_skips_address_name_when_persona_defines_relation_call(tmp_path, monkeypatch, violetdb):

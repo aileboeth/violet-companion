@@ -74,9 +74,10 @@ class SemanticGuard:
         }
 
     @staticmethod
-    def _messages(lines: list[str], evidence: dict[str, Any]) -> list[dict[str, str]]:
+    def _messages(lines: list[str], evidence: dict[str, Any], persona_name: str = "Violet") -> list[dict[str, str]]:
+        name = (persona_name or "Violet").strip() or "Violet"
         rules = (
-            "你是一致性审核器，不写回复，也不能修改任何记录。判断虚拟人物 Violet 的每句话是否在讲她自己已经做过的具体事情，"
+            f"你是一致性审核器，不写回复，也不能修改任何记录。判断虚拟人物 {name} 的每句话是否在讲她自己已经做过的具体事情，"
             "以及这件事是否有记录。只输出 JSON：{\"results\": [{\"line_index\": 0, \"verdict\": \"...\", "
             "\"evidence_event_ids\": [], \"reason\": \"简短\"}]}。verdict 取值：\n"
             "supported = 讲的是 violet_recorded_events 里的某件事（必须给出对应 id）；\n"
@@ -98,7 +99,12 @@ class SemanticGuard:
         evidence = self._evidence(now)
         valid_ids = {e["id"] for e in evidence["violet_recorded_events"]}
         try:
-            out = self.llm.complete_json(self._messages(lines, evidence))
+            from ai.persona import PersonaCore
+            persona_name = str((PersonaCore.load().data.get("identity") or {}).get("name") or "Violet")
+        except Exception:                                   # noqa: BLE001
+            persona_name = "Violet"
+        try:
+            out = self.llm.complete_json(self._messages(lines, evidence, persona_name=persona_name))
             results = out.get("results")
             if not isinstance(results, list):
                 raise AuxLLMError("results missing")

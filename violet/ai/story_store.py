@@ -176,7 +176,9 @@ def normalize_outline(raw: Any, *, current_act: int = 1, arc_status: str = "seed
             })
     if not acts and not cast:
         return {}
-    out = {"premise_cast": cast, "acts": acts}
+    out: dict[str, Any] = {"premise_cast": cast, "acts": acts}
+    if raw.get("is_fallback"):
+        out["is_fallback"] = True
     if acts:
         sync_outline_statuses(out, current_act=current_act, arc_status=arc_status)
     return out
@@ -527,6 +529,31 @@ class StoryStore:
             view["stage_min"] = int(arc.get("stage_min") or 0)
         return view
 
+    def _is_ripe_seeded(self, arc: dict[str, Any]) -> bool:
+        if str(arc.get("status") or "") != "seeded":
+            return False
+        if arc.get("revealed_beats"):
+            return False
+        if int(arc.get("turns_engaged") or 0) != 0:
+            return False
+        created_raw = str(arc.get("created_at") or "").strip()
+        now_dt = parse_time(self.db.now())
+        created_dt = parse_time(created_raw)
+        if now_dt is not None and created_dt is not None and (now_dt - created_dt) >= timedelta(hours=4):
+            return True
+        if created_raw:
+            try:
+                from ai import context_cut
+                row = self.db.fetch_one(
+                    "SELECT COUNT(*) AS n FROM messages WHERE role = 'user' AND created_at > ? AND created_at >= ?",
+                    (created_raw, context_cut.owner_floor()),
+                )
+                if int((row or {}).get("n") or 0) >= 6:
+                    return True
+            except Exception:                               # noqa: BLE001
+                logger.debug("ripe_seeded user turn count skipped", exc_info=True)
+        return False
+
     def context_blocks(self, core=None) -> list[tuple[str, list[str], str]]:
         """Return 0–2 compact volatile blocks: active story arc + recent resolved shared memories."""
         mode = effective_mode(core)
@@ -534,7 +561,8 @@ class StoryStore:
         if mode != "off":
             arc = self.active_arc()
             if arc:
-                header, lines, footer = format_active_arc_block(arc)
+                ripe_seeded = self._is_ripe_seeded(arc)
+                header, lines, footer = format_active_arc_block(arc, ripe_seeded=ripe_seeded)
                 if lines:
                     blocks.append((header, lines, footer))
         resolved = self.recent_resolved(limit=3)
@@ -572,7 +600,7 @@ class StoryStore:
         return out
 
 
-def format_active_arc_block(arc: dict[str, Any]) -> tuple[str, list[str], str]:
+def format_active_arc_block(arc: dict[str, Any], *, ripe_seeded: bool = False) -> tuple[str, list[str], str]:
     """Render one active story arc into a lean (~120-210 char) prompt block (current act ONLY, never spoiling future acts)."""
     status = str(arc.get("status") or "seeded")
     cur_act = current_act_entry(arc)
@@ -592,11 +620,18 @@ def format_active_arc_block(arc: dict[str, Any]) -> tuple[str, list[str], str]:
             lines.append(f"- 已露出的细节：{'；'.join(arc['revealed_beats'][-2:])}")
         if brief:
             lines.append(f"- 下步参考：{brief[:80]}")
-        footer = (
-            "规则：这只是埋在心底的轻伏笔，日常照常聊天，不要主动一次性全倒出来，别动不动用“……”开头；"
-            "只在顺口时偶露一丝心不在焉，对方敏锐追问时才慢慢松一点口；"
-            "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
-        )
+        if ripe_seeded:
+            footer = (
+                "规则：这件事已压在心底一阵子；遇到聊近况、休息、手机或语气放缓时，请自然露出一丝可察觉的小异常，"
+                "点到即止、别一次性倒出全貌，把追问权留给对方；别每句都用“……”开头；"
+                "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
+            )
+        else:
+            footer = (
+                "规则：这只是埋在心底的轻伏笔，日常照常聊天，不要主动一次性全倒出来，别每句都用“……”开头；"
+                "只在顺口时偶露一丝心不在焉，对方敏锐追问时才慢慢松一点口；"
+                "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
+            )
         return STORY_SEEDED_HEADER, lines, footer
 
     if arc.get("premise"):
@@ -619,7 +654,7 @@ def format_active_arc_block(arc: dict[str, Any]) -> tuple[str, list[str], str]:
     footer = (
         "规则：别强行抢戏，对方聊别的就先陪对方；聊到或对方关心时自然展开并可补充合理细节，"
         "别推翻已坐实进展也别提前跳幕剧透，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
-        "保持微信聊天节奏（每次1-3条短消息，别每句重复称呼对方，别动不动用“……”开头），"
+        "保持微信聊天节奏（每次1-3条短消息，别每句重复称呼对方，别每句都用“……”开头），"
         "对方选择会改变走向，最终朝温暖化解的 Happy Ending 走。"
     )
     return STORY_ACTIVE_HEADER, lines, footer

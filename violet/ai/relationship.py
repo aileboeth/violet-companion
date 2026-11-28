@@ -31,11 +31,11 @@ PROACTIVE_PACE: dict[int, dict[str, float | int | bool]] = {
     0: {"interval_scale": 1.00, "after_user_scale": 1.00, "delay_scale": 1.00,
         "daily_min_items": 1, "allow_quiet_day": True, "max_daily_offers": 1},
     1: {"interval_scale": 0.67, "after_user_scale": 0.67, "delay_scale": 0.75,
-        "daily_min_items": 2, "allow_quiet_day": False, "max_daily_offers": 1},
+        "daily_min_items": 1, "allow_quiet_day": True, "max_daily_offers": 1},
     2: {"interval_scale": 0.50, "after_user_scale": 0.50, "delay_scale": 0.55,
-        "daily_min_items": 3, "allow_quiet_day": False, "max_daily_offers": 2},
+        "daily_min_items": 1, "allow_quiet_day": True, "max_daily_offers": 1},
     3: {"interval_scale": 0.40, "after_user_scale": 0.40, "delay_scale": 0.45,
-        "daily_min_items": 3, "allow_quiet_day": False, "max_daily_offers": 2},
+        "daily_min_items": 1, "allow_quiet_day": True, "max_daily_offers": 1},
 }
 
 
@@ -174,5 +174,5 @@ def describe(view: RelationshipView, persona_stage: dict | None = None) -> str:
             return "- 之前挺熟，但有好一阵子没聊了：先自然地接上，亲近慢慢找回来，不埋怨对方。"
         return ("- 慢慢熟起来了：可以主动找话题、开开玩笑，偶尔撒个娇、说一句有点想对方；"
                 "还不用太黏，跟着对方的回应慢慢来。")
-    return ("- 还在互相熟悉：温柔、有点害羞就好，可以多聊聊自己喜欢的东西；还不说想念、不吃醋、不撒娇，"
+    return ("- 还在互相熟悉：按你的性格自然相处，可以多聊聊自己喜欢的东西；还不说想念、不吃醋、不撒娇，"
             "主动找对方时也只说具体的事，这些等熟一点再说。")

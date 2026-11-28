@@ -561,11 +561,8 @@ def abilities_note(catalog: Catalog, direct: list[str] | None = None) -> str:
         from ai import stickers
         from ai.chat import violetdb
         if stickers.enabled():
-            total = violetdb.fetch_one("SELECT COUNT(*) AS n FROM stickers WHERE enabled = 1")["n"]
-            bare = violetdb.fetch_one("SELECT COUNT(*) AS n FROM stickers WHERE enabled = 1 AND "
-                                      "(description IS NULL OR description = '')")["n"]
-            lines.append(f"- 表情包：收藏里有 {total} 个" + (f"（其中 {bare} 个还没有说明）" if bare else "")
-                         + "；发 [[表情:编号]]，找用 find_stickers，收用 save_sticker")
+            # 2026-11-28 (v0.7.83): omit mutable total/bare counts so messages[0] stays byte-identical for prompt cache.
+            lines.append("- 表情包：已启用；发 [[表情:编号]]，找用 find_stickers，收用 save_sticker")
         else:
             lines.append("- 表情包：关着，发不了也收藏不了")
     except Exception:                                        # noqa: BLE001 -- an old database without the table

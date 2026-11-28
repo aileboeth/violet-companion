@@ -32,7 +32,7 @@ POLL_SECONDS = 60
 NO_TOOL_PAUSE = 30 * 60
 MOMENT_MINUTES = 20
 RECENT_MINUTES = 30
-MORNING = range(5, 12)
+MORNING = range(5, 15)
 LONG_NIGHT_MINUTES = 240
 
 _state: dict[str, Any] = {"epoch": None, "seq": 0, "next_poll": 0.0, "recent": [], "moment": None, "primed": False}
@@ -81,6 +81,8 @@ def moment_of(event: dict[str, Any], at: datetime) -> str | None:
     if event.get("type") == "unlock" and at.hour in MORNING:
         off = detail.get("screenOffMinutes")
         if isinstance(off, int) and off >= LONG_NIGHT_MINUTES:
+            if at.hour >= 11:
+                return f"主人刚醒：熄屏约 {off // 60} 小时后，{at.strftime('%H:%M')} 第一次解锁手机。可以考虑自然打个招呼（不要说你看到了手机）。"
             return f"主人刚起床：熄屏约 {off // 60} 小时后，{at.strftime('%H:%M')} 第一次解锁手机。可以考虑道个早安（不要说你看到了手机）。"
     if event.get("type") == "place_arrived" and detail.get("place"):
         return f"主人 {at.strftime('%H:%M')} 刚到「{detail['place']}」。可以考虑问候一句（不要说你看到了手机）。"

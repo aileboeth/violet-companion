@@ -81,22 +81,29 @@ def test_history_is_dialogue_not_a_system_summary(engine, violetdb):
 
 def test_budget_trims_low_priority_items_first(engine, violetdb, monkeypatch):
     say_fact(engine, "address_name", "小满", "叫我小满")
-    for i in range(30):
-        violetdb.upsert_core_memory(f"legacy_{i}", "other", f"旧系统里的一条很长很长的记忆内容，编号{i}，" + "填充" * 20)
-    # 2026-11-11: the budget is for what can be trimmed (the persona, the preferences and the time are on top of it,
-    # whatever their length) -- what goes first is the legacy list, what stays is the address name
+    for i in range(5):
+        violetdb.upsert_core_memory(f"legacy_{i}", "other", f"旧系统里的一条长期记忆内容，编号{i}，" + "填充" * 10)
+    recalled = [
+        {"id": 100 + i, "kind": "event", "status": "active", "content": f"聊过的挥发性回忆编号{i}，" + "细碎内容" * 20}
+        for i in range(15)
+    ]
+    # 2026-11-28 (v0.7.83): _fit() trims ONLY volatile sections (recall, violet_life, etc.) against
+    # VIOLET_CONTEXT_MAX_CHARS so volatile overflow never mutates stable messages[0] sections (persona,
+    # profile, legacy_core, stickers) and preserves prompt cache hits.
     monkeypatch.setenv("VIOLET_CONTEXT_MAX_CHARS", "600")
-    monkeypatch.setenv("VIOLET_CONTEXT_MAX_LEGACY", "30")
-    packet = engine.build("chat", "早")
+    packet = engine.build("chat", "早", call_context={"recalled_memories": recalled})
     assert packet.report["trimmed_items"] > 0
     text = sections(packet)
     assert "希望被称呼为：小满" in text
-    legacy = next(s for s in packet.sections if "旧系统里的一条很长很长的记忆内容" in s)
-    assert 0 < legacy.count("旧系统里的一条") < 30 and len(legacy) < 700
+    legacy = next(s for s in packet.sections if "旧系统里的一条长期记忆内容" in s)
+    assert legacy.count("旧系统里的一条") == 5                          # stable prefix untouched by volatile overflow
+    recall_sec = next(s for s in packet.sections if "聊过的挥发性回忆" in s)
+    assert 0 < recall_sec.count("聊过的挥发性回忆") < 15
     persona = next(s for s in packet.sections if s.startswith("【Violet"))
-    monkeypatch.setenv("VIOLET_CONTEXT_MAX_CHARS", "1")                 # nothing left for the trimmable sections ...
-    tight = engine.build("chat", "早")
-    assert persona in tight.sections and "当前时间" in sections(tight)             # ... the fixed ones are whole
+    monkeypatch.setenv("VIOLET_CONTEXT_MAX_CHARS", "1")                 # nothing left for trimmable volatile sections
+    tight = engine.build("chat", "早", call_context={"recalled_memories": recalled})
+    assert persona in tight.sections and "当前时间" in sections(tight)   # fixed & stable sections stay whole
+    assert "旧系统里的一条长期记忆内容" in sections(tight)
     assert packet.report["approx_tokens"] > 0
 
 
