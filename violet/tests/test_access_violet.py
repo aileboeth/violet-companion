@@ -69,21 +69,22 @@ def _login(c, username=USER, password=PASSWORD):
 # ------------------------------------------------------------------------------------------------ language
 
 def test_the_login_page_offers_every_language_and_remembers_the_choice(app, store):
-    """2026-11-09 (user: the page came up in Russian -- the browser's first language was ru, the system English;
-    "建议你在登录页就显示选择语言的"). The links under the form set violet_lang, which beats the browser."""
+    """Supported UI languages are Simplified Chinese (zh-CN) and English (en); picker cookie beats Accept-Language."""
     _locked(store)
     c = _enter(app)
-    ru = {"Accept-Language": "ru,en-US;q=0.9"}
-    page = c.get("/auth/login?next=/control", headers=ru).get_data(as_text=True)
-    assert '<html lang="ru">' in page and 'aria-current="true" lang="ru"' in page
-    for code in ("zh-CN", "en", "zh-TW", "ja", "ko", "es", "fr", "de", "ru", "pt-BR"):
+    hdr = {"Accept-Language": "ru,en-US;q=0.9"}
+    page = c.get("/auth/login?next=/control", headers=hdr).get_data(as_text=True)
+    assert '<html lang="en">' in page and 'aria-current="true" lang="en"' in page
+    for code in ("zh-CN", "en"):
         assert f'href="/auth/login?lang={code}&amp;next=/control"' in page
-    resp = c.get("/auth/login?lang=en&next=/control", headers=ru)
-    assert resp.status_code == 200 and '<html lang="en">' in resp.get_data(as_text=True)
-    assert "violet_lang=en" in resp.headers["Set-Cookie"] and "SameSite=Strict" in resp.headers["Set-Cookie"]
-    again = c.get("/auth/login", headers=ru).get_data(as_text=True)        # the cookie now wins over the browser
-    assert '<html lang="en">' in again and "Log in" in again
-    assert "violet_lang" not in (c.get("/auth/login?lang=xx", headers=ru).headers.get("Set-Cookie") or "")
+    resp = c.get("/auth/login?lang=zh-CN&next=/control", headers=hdr)
+    assert resp.status_code == 200 and '<html lang="zh-CN">' in resp.get_data(as_text=True)
+    assert "violet_lang=zh-CN" in resp.headers["Set-Cookie"] and "SameSite=Strict" in resp.headers["Set-Cookie"]
+    again = c.get("/auth/login", headers=hdr).get_data(as_text=True)        # the cookie now wins over the browser
+    assert '<html lang="zh-CN">' in again
+    resp_en = c.get("/auth/login?lang=en&next=/control", headers=hdr)
+    assert '<html lang="en">' in resp_en.get_data(as_text=True) and "Log in" in resp_en.get_data(as_text=True)
+    assert "violet_lang" not in (c.get("/auth/login?lang=xx", headers=hdr).headers.get("Set-Cookie") or "")
     assert _login(c).status_code == 302
 
 

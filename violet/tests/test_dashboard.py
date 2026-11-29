@@ -114,7 +114,7 @@ def test_public_endpoints_leak_nothing(make_app):
     c = app.test_client()
     # phase 10.4: the service name only (the installer tells Violet from another program on the port); no version, no state
     assert c.get("/healthz").get_json() == {"ok": True, "service": "violet"}
-    assert c.get("/static/control.js").status_code == 200
+    assert c.get("/static/app/main.js").status_code == 200
 
 
 def test_the_old_pages_are_gone_and_lead_to_the_control_center(make_app):

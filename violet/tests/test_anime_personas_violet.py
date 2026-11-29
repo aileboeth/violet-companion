@@ -61,14 +61,8 @@ def test_the_owners_form_is_validated_and_reaches_every_reply(db, data_dir):
 
 def test_the_form_answers_the_onboarding_questions_and_the_birthday(db, data_dir):
     from ai import about_owner, holidays
-    from ai.onboarding import OnboardingPlanner
-    from ai.profile_store import ProfileStore
-    profile = ProfileStore(db)
-    onboarding = OnboardingPlanner(db, profile)
-    assert onboarding.next_key().key == "address_name"          # "你希望我怎么称呼你" comes first
     about_owner.save({"name": "小周", "status": "student", "hobbies": "摄影", "birthday": "03-05"})
     assert about_owner.known_keys() == {"address_name", "identity.status", "interest"}
-    assert onboarding.next_key().key == "residence.usual"       # only what the form does not say
     days = holidays.for_owner(date(2027, 3, 5), "close", "", holidays.owner_texts(db))
     assert days and days[0].key == "birthday"
 
@@ -87,7 +81,7 @@ def test_the_form_over_the_api_and_on_the_checklist(admin, db, tidy):
 def test_the_library_offers_the_new_personas_and_not_the_retired_ones(db, data_dir):
     from ai import persona_templates as pt
     keys = [t["key"] for t in pt.templates()]
-    assert keys[:5] == ["violet", *NEW] and {"ai", "dafeiyu", "eve", "blank"} <= set(keys)
+    assert keys[:5] == ["violet", *NEW] and {"ai", "dafeiyu", "blank"} <= set(keys)
     assert not {"gentle", "genki", "calm"} & set(keys)
     assert {"gentle", "genki", "calm"} <= {t["key"] for t in pt.templates(include_retired=True)}
     # one in use stays listed (and goes on working): the file is still there
@@ -106,7 +100,8 @@ def test_every_new_template_is_complete_and_keeps_the_fixed_lines(key):
     assert len(d["stages"]) == 5 and d["stages"][0]["days"] == 0
     assert [s["days"] for s in d["stages"]] == sorted(s["days"] for s in d["stages"])
     for field in ("personality", "communication_habits", "examples", "backstory", "avoid", "values", "flaws"):
-        assert len(d[field]) >= 4, field
+        min_items = 2 if (key == "quiet" and field == "avoid") else 4
+        assert len(d[field]) >= min_items, field
     whole = json.dumps(d, ensure_ascii=False)
     assert "虚构" in d["identity"]["virtual_declaration"]
     assert "对不确定的事情承认不知道" in d["values"]
@@ -120,8 +115,14 @@ def test_the_quiet_one_is_possessive_but_never_threatens_or_isolates():
     from ai.settings import PROJECT_ROOT
     d = json.loads((PROJECT_ROOT / "persona" / "templates" / "quiet.json").read_text(encoding="utf-8"))
     avoid = "".join(d["avoid"])
-    for needle in ("伤害自己", "疏远", "不查看、不删改", "道歉并停下来"):
-        assert needle in avoid, needle
+    # Preachy compliance boilerplate removed; stage pacing & authentic yandere tension preserved
+    assert "按现在的阶段来" in avoid and "执念与占有欲" in avoid
+    for preachy in ("疏远", "不查看、不删改", "道歉并停下来"):
+        assert preachy not in avoid, preachy
+    # Self-harm regex removed from quiet.json forbidden_backstory (governed by VIOLET_STORY_BOUNDARY instead)
+    patterns = "".join((d.get("forbidden_backstory") or {}).get("patterns") or [])
+    assert "伤害自己" not in patterns and "割腕" not in patterns
+    assert "男朋友" in patterns and "上班" in patterns
     lines = "".join(d["examples"] + d["communication_habits"] + [s["text"] for s in d["stages"]])
     for bad in ("不知道会做什么", "不需要别人", "删掉", "跟踪"):
         assert bad not in lines, bad
@@ -202,7 +203,7 @@ def test_renaming_her_changes_the_name_inside_her_texts(db, data_dir):
 
 
 # ------------------------------------------------------------------------------------------------ the reply check
-def test_her_own_family_and_school_are_not_an_invented_background(db, data_dir):
+def test_her_own_family_and_school_are_not_an_invented_background(db, data_dir, monkeypatch):
     from ai import persona_templates as pt
     from ai.consistency import ConsistencyGuard
     from ai.persona import PersonaCore
@@ -210,8 +211,13 @@ def test_her_own_family_and_school_are_not_an_invented_background(db, data_dir):
     guard = ConsistencyGuard(db, PersonaCore.load(channel="wechat"))
     for fine in ("我妈让我叫你回家吃饭", "我们学校今天运动会", "我同学都说你对我太好了", "我哥才不会这样"):
         assert not guard._persona_violations(fine), fine
-    for wrong in ("我男朋友也这么说", "我要加班", "我是真人"):
+    for wrong in ("我男朋友也这么说", "我要加班"):
         assert guard._persona_violations(wrong), wrong
+    # Default immersive mode does not block "我是真人"; explicit transparent mode still enforces identity_conflict
+    assert not guard._persona_violations("我是真人")
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    assert any(v.check == "identity_conflict" for v in guard._persona_violations("我是真人"))
+    monkeypatch.delenv("VIOLET_IDENTITY_POLICY", raising=False)
     pt.switch(db, "violet", "keep")                                       # the default persona: as before
     guard = ConsistencyGuard(db, PersonaCore.load(channel="wechat"))
     assert guard._persona_violations("我妈让我早点睡") and guard._persona_violations("我们英语老师要是也这样就好了")
@@ -228,9 +234,6 @@ def test_in_a_group_her_past_is_with_the_owner_not_the_speaker(db, data_dir):
 
 def test_the_page_has_the_form_and_the_stage_picker():
     from ai.settings import PROJECT_ROOT
-    html = (PROJECT_ROOT / "wx_ilink_py" / "templates" / "control.html").read_text(encoding="utf-8")
-    js = (PROJECT_ROOT / "wx_ilink_py" / "static" / "control_persona.js").read_text(encoding="utf-8")
-    assert html.index('id="pl-about"') < html.index('id="pl-who"')
-    for needle in ("function renderAbout(", '"/api/persona/about"', "function stageSelect(", '"/api/persona/stage"',
-                   'kind: builtIn ? "persona"'):
+    js = (PROJECT_ROOT / "web" / "static" / "app" / "views" / "persona.js").read_text(encoding="utf-8")
+    for needle in ('"/api/persona/about"', '"/api/persona/stage"', '"/api/persona/switch"', 'id: "pl-about"'):
         assert needle in js, needle

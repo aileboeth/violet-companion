@@ -7,7 +7,6 @@ import json
 from flask import Flask, jsonify, redirect, request
 
 from ai.settings import env_bool, env_str
-from ai.web.explorer import WebExplorer
 from ai.web.findings import FindingsStore
 from ai.web.service import WebConfig
 
@@ -39,12 +38,9 @@ def register_web_routes(app: Flask, violetdb) -> None:
             "web_enabled": env_bool("VIOLET_WEB_ENABLED", False),
             "search_provider": env_str("VIOLET_WEB_SEARCH_PROVIDER", "none"),
             "limits": {"max_searches_per_day": cfg.max_searches_per_day, "max_fetches_per_day": cfg.max_fetches_per_day},
-            "used_today": {"search": store.count_today("search"), "fetch": store.count_today("fetch"),
-                           "explorer_search": store.count_today("search", "explorer")},
+            "used_today": {"search": store.count_today("search"), "fetch": store.count_today("fetch")},
             "usage": store.usage_today(),
             "recent_failures": failures,
-            "explorer": {"mode": WebExplorer(violetdb).mode(), "authorized": WebExplorer.authorized(),
-                         "cost_today": WebExplorer(violetdb).cost_today()},
         })
 
     @app.get("/api/web/requests")
@@ -78,31 +74,3 @@ def register_web_routes(app: Flask, violetdb) -> None:
             return ok(store.set_source(domain, str(data.get("status") or "disabled"), data.get("reason")))
         except ValueError as exc:
             return bad(str(exc))
-
-    @app.get("/api/web/explorer")
-    def web_explorer():
-        explorer = WebExplorer(violetdb)
-        runs = violetdb.fetch_all("SELECT * FROM life_engine_runs WHERE run_key LIKE 'explore:%' ORDER BY id DESC LIMIT 30")
-        return ok({"mode": explorer.mode(), "authorized": explorer.authorized(), "runs": runs,
-                   "cost_today": explorer.cost_today()})
-
-    @app.post("/api/web/explorer/<action>")
-    def web_explorer_action(action: str):
-        if action not in ("enable", "disable"):
-            return bad("unknown action", 404)
-        try:
-            return ok({"mode": WebExplorer(violetdb).set_enabled(action == "enable")})
-        except PermissionError as exc:
-            return bad(str(exc), 403)
-
-    @app.get("/api/web/reading-records")
-    def web_reading_records():
-        rows = violetdb.fetch_all("SELECT * FROM life_events WHERE event_type = 'reading_record' ORDER BY id DESC LIMIT 100")
-        for row in rows:
-            try:
-                detail = json.loads(row.get("source_detail") or "{}")
-            except ValueError:
-                detail = {}
-            row["source_url"] = detail.get("external_ref")
-            row["finding_id"] = detail.get("finding_id")
-        return ok({"reading_records": rows})

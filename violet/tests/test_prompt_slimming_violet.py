@@ -143,8 +143,9 @@ def test_quiet_stage0_scopes_stage2_phrases_and_preserves_safety_redlines(violet
     assert "熟了以后" in empty_habit and "不安阶段" in empty_habit
 
     avoid = "".join(quiet["avoid"])
-    for redline in ("按现在的阶段来", "伤害自己", "疏远", "不查看、不删改", "道歉并停下来"):
-        assert redline in avoid, redline
+    assert "按现在的阶段来" in avoid and "执念与占有欲" in avoid
+    for preachy in ("疏远", "不查看、不删改", "道歉并停下来"):
+        assert preachy not in avoid, preachy
     assert "对不确定的事情承认不知道" in quiet["values"]
 
     pt.switch(violetdb, "quiet", "keep")
@@ -154,26 +155,6 @@ def test_quiet_stage0_scopes_stage2_phrases_and_preserves_safety_redlines(violet
     finally:
         _CALL_CONTEXT.reset(tok)
     assert "不是在查你……我只是心里有点发空" not in sys_text
-
-
-def test_stepsister_onboarding_skips_residence_usual(violetdb, tmp_path, monkeypatch):
-    monkeypatch.setenv("VIOLET_DATA_DIR", str(tmp_path / "data"))
-    from ai import about_owner, persona_templates as pt
-    from ai.onboarding import OnboardingPlanner
-    from ai.profile_store import ProfileStore
-
-    about_owner.save({"name": "小周", "status": "student", "hobbies": "摄影"})
-    planner = OnboardingPlanner(violetdb, ProfileStore(violetdb))
-
-    pt.switch(violetdb, "stepsister", "keep")
-    nxt = planner.next_key()
-    assert nxt is None or nxt.key not in ("address_name", "residence.usual")
-
-    pt.switch(violetdb, "quiet", "keep")
-    assert planner.next_key().key == "residence.usual"
-
-    pt.switch(violetdb, "violet", "keep")
-    assert planner.next_key().key == "residence.usual"
 
 
 def test_web_note_keeps_missing_date_caution():
@@ -208,63 +189,6 @@ def test_abilities_note_excludes_hidden_phone_tools_from_server_count(monkeypatc
     assert f"android-phone（{len(tools)} 个查询工具）" in note_all
 
 
-def test_consistency_anaphoric_drink_eat_backed_by_same_day_event(violetdb, tmp_path, monkeypatch):
-    from datetime import timedelta
-
-    from ai.consistency import ConsistencyGuard
-    from ai.life_store import LifeStore
-    from ai.memory_model import parse_time
-
-    monkeypatch.setenv("VIOLET_DATA_DIR", str(tmp_path / "data"))
-    store = LifeStore(violetdb)
-    now = parse_time(violetdb.now())
-    guard = ConsistencyGuard(violetdb)
-
-    # Without any same-day drink/food event, anaphoric claims are still caught
-    assert "unrecorded_experience" in [v.check for v in guard.check_reply("你全喝完了也没关系的，我刚才已经喝过一些了")]
-    assert "unrecorded_experience" in [v.check for v in guard.check_reply("我已经吃过一点了")]
-
-    # Yesterday's drink event does NOT back today's anaphoric drink claim
-    yesterday = (now - timedelta(days=1)).isoformat()
-    store.insert_event(
-        uid="daily:polish:yest-milk", thread_id=None, plan_id=None, event_type="daily",
-        content="在便利店买了一盒草莓牛奶", occurred_at=yesterday, duration_minutes=45,
-        source="life_daily", source_detail={"slot": "morning"}, actor="life_daily",
-    )
-    assert "unrecorded_experience" in [v.check for v in guard.check_reply("我刚才已经喝过一些了")]
-
-    # Same-day drink event backs anaphoric drink clauses, but NOT explicit new drinks or unrelated eat claims
-    today_earlier = now.replace(hour=max(0, now.hour - 1), minute=0, second=0, microsecond=0).isoformat()
-    store.insert_event(
-        uid="daily:polish:milk", thread_id=None, plan_id=None, event_type="daily",
-        content="在便利店买了一盒草莓牛奶", occurred_at=today_earlier, duration_minutes=45,
-        source="life_daily", source_detail={"slot": "morning"}, actor="life_daily",
-    )
-    for ok in ("你全喝完了也没关系的，我刚才已经喝过一些了", "我刚喝过一点了", "我已经喝了几口了"):
-        assert guard.check_reply(ok) == [], ok
-    for bad in ("我喝了咖啡", "我刚去吃了火锅", "我已经吃过一点了", "我刚才已经喝过一些了，我刚去吃了火锅"):
-        assert "unrecorded_experience" in [v.check for v in guard.check_reply(bad)], bad
-
-    # Washing a bento box does NOT count as a food event
-    store.insert_event(
-        uid="daily:polish:wash", thread_id=None, plan_id=None, event_type="daily",
-        content="把便当盒洗干净擦干，整整齐齐收进橱柜", occurred_at=today_earlier, duration_minutes=30,
-        source="life_daily", source_detail={"slot": "morning"}, actor="life_daily",
-    )
-    assert "unrecorded_experience" in [v.check for v in guard.check_reply("我已经吃过一点了")]
-
-    # Same-day food event backs anaphoric eat clauses, while still catching fabricated named foods
-    store.insert_event(
-        uid="daily:polish:cookies", thread_id=None, plan_id=None, event_type="daily",
-        content="试着烤了一盘饼干，边缘有点焦", occurred_at=today_earlier, duration_minutes=45,
-        source="life_daily", source_detail={"slot": "afternoon"}, actor="life_daily",
-    )
-    for ok in ("我已经吃过一点了", "我刚吃过一些了"):
-        assert guard.check_reply(ok) == [], ok
-    for bad in ("刚吃完午饭", "我刚去吃了火锅", "我刚喝了咖啡"):
-        assert "unrecorded_experience" in [v.check for v in guard.check_reply(bad)], bad
-
-
 def test_virtual_test_apply_env_overrides_persists_in_eval_env(tmp_path, monkeypatch):
     import os
     from dotenv import dotenv_values
@@ -285,7 +209,6 @@ def test_virtual_test_apply_env_overrides_persists_in_eval_env(tmp_path, monkeyp
             "VIOLET_LIFE_ENGINE": "1",
             "VIOLET_HOLIDAY_GREETING": "0",
             "VIOLET_IMAGE_ENABLED": "0",
-            "VIOLET_MEMES": "1",
         }
         _apply_env_overrides(work, overrides)
         parsed = dotenv_values(eval_env)

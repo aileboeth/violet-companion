@@ -56,9 +56,9 @@ def test_ai_persona_knows_what_it_is_and_has_no_invented_life(db, data_dir, monk
     assert "ai_experience" in names and "ai_abilities" in names and "violet_life" not in names
     text = "\n".join(packet.sections)
     assert "你最近真实的经历" in text and "看懂发来的图片" in text
-    from ai.life_engine import LifeEngine
+    from ai.life_scheduler import LifeScheduler
     monkeypatch.setenv("VIOLET_LIFE_ENGINE", "1")
-    assert LifeEngine(db).run_day(datetime(2026, 10, 30, 22, 0))["outcome"] == "ai_persona"
+    assert LifeScheduler(db, clock=lambda: datetime(2026, 10, 30, 22, 0)).tick()["outcome"] == "ai_persona"
 
 
 def test_ai_persona_consistency(db, data_dir):

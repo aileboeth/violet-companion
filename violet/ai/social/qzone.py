@@ -146,9 +146,6 @@ def due(db, now: datetime | None = None) -> str | None:
     """None when she may post now, else why not (for the tick and the page)."""
     if not enabled():
         return "发动态没有打开"
-    from ai import test_mode
-    if test_mode.active():
-        return "测试模式中不自己发动态"
     from ai import permissions
     if permissions.level("qzone_post") == "forbid":
         return "设置里不允许她自己发动态（聊天渠道 → 她在 QQ 上能自己做的事）"

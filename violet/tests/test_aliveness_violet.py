@@ -17,6 +17,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 64
 @pytest.fixture()
 def clean(db, tmp_path, monkeypatch):
     monkeypatch.setenv("VIOLET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     for table in ("mood_state", "stickers", "sticker_blocklist"):
         db.execute(f"DELETE FROM {table}")
     yield db
@@ -45,11 +46,19 @@ def test_pictures_of_her_are_life_photos_at_the_real_time(clean, monkeypatch):
 def test_scenes_carry_the_moment_unless_illustrated(clean, monkeypatch):
     from ai.images.visual import caption_for, scene_for_eve
     monkeypatch.delenv("VIOLET_IMAGE_STYLE", raising=False)
+    monkeypatch.delenv("VIOLET_IDENTITY_POLICY", raising=False)
+    # Default (immersive): natural captions without forced AI prefix
     scene = scene_for_eve(clean)
-    assert scene["moment"].startswith("时间：") and caption_for(scene) == "AI 生成的图片（想象的画面）"
+    assert scene["moment"].startswith("时间：") and caption_for(scene) == "照片（想象的画面）"
     monkeypatch.setenv("VIOLET_IMAGE_STYLE", "illustration")
     scene = scene_for_eve(clean)
-    assert "moment" not in scene and caption_for(scene) == "AI 生成的插画（想象的画面）"
+    assert "moment" not in scene and caption_for(scene) == "插画（想象的画面）"
+    # Explicit transparent policy keeps AI-generated captions
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    assert caption_for(scene) == "AI 生成的插画（想象的画面）"
+    monkeypatch.delenv("VIOLET_IMAGE_STYLE", raising=False)
+    scene = scene_for_eve(clean)
+    assert scene["moment"].startswith("时间：") and caption_for(scene) == "AI 生成的图片（想象的画面）"
 
 
 # ------------------------------------------------------------------------------------------------ stickers
@@ -69,34 +78,70 @@ def test_bad_stickers_are_switched_off_and_deleted_ones_stay_out(clean, monkeypa
     from ai import stickers
     import ai.vision as vision
     db = clean
-    answers = iter(["画面：猫点头\n什么时候发：同意\n关键词：好\n判断：正常", "画面：骂人\n什么时候发：吵架\n判断：脏"])
-    monkeypatch.setattr(vision, "describe_image", lambda path, prompt=None: next(answers))
+    # Default (quality): disables low_quality (判断：烂) via structured auto_flag, never prepends 【不雅】/【质量差】
+    answers_q = iter([
+        "画面：猫点头\n什么时候发：同意\n关键词：好\n判断：正常",
+        "画面：糊成马赛克\n什么时候发：无\n关键词：糊\n判断：烂",
+        "画面：嘴臭梗图\n什么时候发：互损\n关键词：互损\n判断：脏",
+    ])
+    monkeypatch.setattr(vision, "describe_image", lambda path, prompt=None: next(answers_q))
     good = stickers.add_bytes(db, PNG + b"1", source="qq")
-    bad = stickers.add_bytes(db, PNG + b"2", source="qq")
-    assert stickers.describe_pending(db) == 2
-    assert stickers.get(db, good["id"])["enabled"] == 1 and stickers.get(db, bad["id"])["enabled"] == 0
-    assert stickers.get(db, bad["id"])["description"].startswith("【不雅】")
+    junk = stickers.add_bytes(db, PNG + b"2", source="qq")
+    edgy = stickers.add_bytes(db, PNG + b"3", source="qq")
+    assert stickers.describe_pending(db) == 3
+    good_row, junk_row, edgy_row = stickers.get(db, good["id"]), stickers.get(db, junk["id"]), stickers.get(db, edgy["id"])
+    assert good_row["enabled"] == 1 and junk_row["enabled"] == 0 and junk_row["auto_flag"] == "low_quality"
+    assert not (junk_row["description"] or "").startswith("【质量差】")
+    assert edgy_row["enabled"] == 1 and edgy_row["auto_flag"] == "nsfw"
+    assert not (edgy_row["description"] or "").startswith("【不雅】")
+    assert {line.split("：")[0] for line in stickers.prompt_lines(db)} == {f"- {good['id']}", f"- {edgy['id']}"}
+
+    # Explicit strict mode: disables 判断：脏 (auto_flag="nsfw") and excludes it from prompt_lines
+    monkeypatch.setenv("VIOLET_STICKER_FILTER", "strict")
+    monkeypatch.setattr(vision, "describe_image", lambda path, prompt=None: "画面：骂人\n什么时候发：吵架\n判断：脏")
+    bad = stickers.add_bytes(db, PNG + b"4", source="qq")
+    assert stickers.describe_pending(db) == 1
+    bad_row = stickers.get(db, bad["id"])
+    assert bad_row["enabled"] == 0 and bad_row["auto_flag"] == "nsfw"
+    assert not (bad_row["description"] or "").startswith("【不雅】")
     assert [line.split("：")[0] for line in stickers.prompt_lines(db)] == [f"- {good['id']}"]
+
     assert stickers.delete(db, good["id"])
     with pytest.raises(stickers.StickerError):
         stickers.add_bytes(db, PNG + b"1", source="group")                 # deleted once: not collected again
-    assert stickers.add_bytes(db, PNG + b"1", source="upload", description="猫点头")["enabled"] == 1   # the admin's upload
+    uploaded = stickers.add_bytes(db, PNG + b"1", source="upload", description="猫点头")
+    assert uploaded["enabled"] == 1 and uploaded["admin_override"] == 1    # the admin's upload always works
     assert "没有真正合适的就不发" in stickers.chat_section(db)
 
 
-def test_a_group_sticker_judged_vulgar_is_not_collected(clean, monkeypatch):
+def test_a_group_sticker_judged_vulgar_is_not_collected(clean, tmp_path, monkeypatch):
     from ai import stickers
     from ai.social.store import SocialStore
     db = clean
     store = SocialStore(db)
     conv = store.conversation("napcat", "group", "614", "群", default_mode="auto")
-    msg = store.add_message(conv["id"], content="[表情包]", sender_id="1", platform_msg_id="55")
-    store.add_media(msg, kind="sticker", file_key="k1", url="http://x/1", description="【不雅】画面：骂人")
+    pic = tmp_path / "stk.png"
+    pic.write_bytes(PNG + b"grp")
     a = FakeAdapter()
     e = engine(db, a)
-    monkeypatch.setattr(e, "_download", lambda adapter, url: __import__("pathlib").Path(__file__))
+    monkeypatch.setattr(e, "_download", lambda adapter, url: pic)
+
+    # Under strict mode, a sticker flagged vulgar (【不雅】) is refused
+    monkeypatch.setenv("VIOLET_STICKER_FILTER", "strict")
+    msg = store.add_message(conv["id"], content="[表情包]", sender_id="1", platform_msg_id="55")
+    store.add_media(msg, kind="sticker", file_key="k1", url="http://x/1", description="【不雅】画面：骂人")
     assert e._collect(store.get(conv["id"]), {"message": "55"}, a) is None
     assert db.fetch_one("SELECT COUNT(*) AS n FROM stickers")["n"] == 0
+
+    # Under default quality mode, low_quality (【质量差】) is refused, while 【不雅】 is collected cleanly (no moral filter)
+    monkeypatch.delenv("VIOLET_STICKER_FILTER", raising=False)
+    msg_q = store.add_message(conv["id"], content="[表情包]", sender_id="1", platform_msg_id="56")
+    store.add_media(msg_q, kind="sticker", file_key="k2", url="http://x/2", description="【质量差】画面：糊图")
+    assert e._collect(store.get(conv["id"]), {"message": "56"}, a) is None
+    collected_id = e._collect(store.get(conv["id"]), {"message": "55"}, a)
+    assert collected_id is not None
+    saved = stickers.get(db, collected_id)
+    assert saved["description"] == "画面：骂人" and saved["auto_flag"] == "nsfw" and saved["enabled"] == 1
 
 
 # ------------------------------------------------------------------------------------------------ mood
@@ -104,23 +149,21 @@ def test_a_group_sticker_judged_vulgar_is_not_collected(clean, monkeypatch):
 def test_praise_and_scolding_move_her_mood_and_it_calms_down(clean, monkeypatch):
     from ai import mood
     db = clean
-    assert mood.note(db) == "" and mood.feel(db, "今天吃什么") is None
-    mood.feel(db, "谢谢你，你真棒")
+    assert mood.note(db) == ""
+    mood.shift(db, 0.3, "主人夸了你")
     assert mood.current(db)["value"] == pytest.approx(0.3)
-    mood.feel(db, "好可爱")
+    mood.shift(db, 0.3, "主人夸了你")
     note = mood.note(db)
     assert "心情不错" in note and "主人夸了你" in note and "表情包" in note
     assert mood.initiative_factor(db) > 1.2
     back = (datetime.fromisoformat(db.now()[:19]) - timedelta(hours=3)).isoformat()
     db.execute("UPDATE mood_state SET updated_at = ?", (back,))
     assert mood.current(db)["value"] == pytest.approx(0.3, abs=0.01)      # half of it after one half-life
-    mood.feel(db, "闭嘴吧笨蛋")
-    mood.feel(db, "垃圾")
-    assert mood.current(db)["value"] < -0.3 and "不攻击任何人" in mood.note(db)
-    mood.feel(db, "你真烦人，滚", "小周", 0.5)
-    assert mood.current(db)["cause"] == "小周对你说了「你真烦」、「滚」"
+    mood.shift(db, -0.6, "被认真凶了")
+    upset_note = mood.note(db)
+    assert mood.current(db)["value"] < -0.3 and "很不高兴" in upset_note and "按你自己的性格真切表现出来" in upset_note
     monkeypatch.setenv("VIOLET_MOOD", "0")
-    assert mood.note(db) == "" and mood.feel(db, "谢谢") is None
+    assert mood.note(db) == ""
 
 
 def test_the_mood_reaches_the_group_prompt(clean, monkeypatch):
@@ -131,6 +174,7 @@ def test_the_mood_reaches_the_group_prompt(clean, monkeypatch):
     conv = SocialStore(db).conversation("napcat", "group", "614", "群", default_mode="auto")
     a = FakeAdapter(owners={"9"})
     e = engine(db, a)
+    mood.shift(db, 0.3, "主人夸了你")
     e.receive(a, kind="group", peer_id="614", sender_id="9", sender_name="主人", text="@她 谢谢你帮我查的，真棒",
               mentioned=True, platform_msg_id="1")
     assert mood.current(db)["value"] == pytest.approx(0.3)
@@ -211,6 +255,7 @@ def test_she_remembers_how_she_talks_with_each_person_and_group(clean, monkeypat
 
 
 def test_qq_poke_notices_are_routed(monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.channels.snowluma import SnowLumaChannel
     ch = SnowLumaChannel("napcat", ws_factory=lambda *a, **k: FakeWS([]))
     ch.self_id = "100"
@@ -280,7 +325,16 @@ def test_a_sticker_set_is_drawn_with_the_image_model(clean, monkeypatch, tmp_pat
     assert "anime chibi sticker" in drawn[0] and "不要半写实" in drawn[0] and "“收到！”" in drawn[0]
     rows = stickers.listing(db)
     assert len(rows) == len(sticker_pack.PACK) - 1 and all(r["enabled"] for r in rows)
-    assert any("服务器好卡" in (r["description"] or "") and "关键词" in r["description"] for r in rows)
+    # Non-AI persona gets character extras (贴贴/摸摸头/委屈巴巴/冲鸭！), not AI self-mockery (服务器好卡)
+    assert any("贴贴" in (r["description"] or "") and "关键词" in r["description"] for r in rows)
+    assert not any("服务器好卡" in (r["description"] or "") for r in rows)
+    # AI persona still gets the AI self-mockery set
+    from ai import persona_templates as pt
+    from ai.persona import PersonaCore
+    pt.switch(db, "ai", "keep")
+    ai_pack_texts = [item[0] for item in sticker_pack.pack_for_persona(PersonaCore.load())]
+    assert "服务器好卡" in ai_pack_texts and "贴贴" not in ai_pack_texts
+    pt.switch(db, "violet", "keep")
     assert len(sticker_pack.missing(db)) == 1                                # only the failed one is drawn again
     stickers.add_bytes(db, PNG + b"mine", source="upload", description="我自己的")
     assert sticker_pack.remove_set(db) == len(sticker_pack.PACK) - 1           # the redraw: only the set goes
@@ -349,15 +403,22 @@ def test_a_failing_background_job_does_not_stop_her_speaking_up(clean, monkeypat
     NoTimer.made[-1].fn()
     assert ran == ["stickers", "initiative"]
 
-def test_the_aurabot_persona_is_carried_over_word_for_word_except_denying_it_is_an_ai():
-    """2026-10-31 (user: 原样搬过来的人设)."""
+def test_the_aurabot_persona_is_carried_over_word_for_word_except_denying_it_is_an_ai(monkeypatch):
+    """2026-10-31 (user: 原样搬过来的人设); refactored to verbatim Aurabot prompt + policy-driven identity."""
     import json
+    from ai import persona_policy
     from ai.persona import PersonaCore
     from ai.persona_templates import TEMPLATE_DIR
     data = json.loads((TEMPLATE_DIR / "dafeiyu.json").read_text(encoding="utf-8"))
-    text = PersonaCore(data, "x").render()
+    core = PersonaCore(data, "x")
+    text = core.render()
     assert text.startswith("【大肥鱼：这就是你自己】") and "白米饭yyds" in text and "你谁啊 我只听主人的" in text
-    assert "任何时候都不要承认自己是程序" not in text and "不要否认" in text
+    assert "任何时候都不要承认自己是程序" in text and "不要否认" not in text
+    # Default immersive: no forced AI disclosure line injected; transparent policy still injects it
+    monkeypatch.delenv("VIOLET_IDENTITY_POLICY", raising=False)
+    assert persona_policy.owner_identity_line(core) == ""
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    assert "不要否认" in persona_policy.owner_identity_line(core)
     assert (TEMPLATE_DIR / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8").count("MIT License") == 1
 
 
@@ -369,7 +430,7 @@ def test_markup_for_other_bots_becomes_messages_and_stickers(clean):
     out = normalize_chat_output("今天吃白米饭！|||白米饭yyds <sticker:开心>\n<voice>好困哦</voice>",
                                 sticker_for_label=lambda label: stickers.by_label(db, label)["id"])
     kinds = [(m["type"], m.get("content") or m.get("sticker_id")) for m in out["messages"]]
-    assert kinds == [("text", "今天吃白米饭！"), ("text", "白米饭yyds"), ("sticker", happy["id"]), ("voice", "好困哦")]
+    assert kinds == [("text", "今天吃白米饭！"), ("text", "白米饭yyds"), ("sticker", happy["id"]), ("text", "好困哦")]
     assert stickers.by_label(db, "生气") is None
     out = normalize_chat_output("哼 <sticker:生气>", sticker_for_label=lambda label: None)
     assert [m["content"] for m in out["messages"]] == ["哼"]

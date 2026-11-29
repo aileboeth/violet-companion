@@ -59,7 +59,7 @@ RESET_TABLES = (
     "user_situations", "user_profile_facts", "profile_audit_log",
     "event_memories", "core_memories", "memory_revisions", "memory_jobs",
     "interaction_preferences", "preference_observations", "topic_mentions", "profile_questions",
-    "owner_memes", "persona_dynamic",
+    "persona_dynamic",
     "life_events", "life_plans", "life_threads", "life_revisions", "life_engine_runs", "story_arcs",
     "web_findings", "web_requests", "media_assets", "image_tasks", "image_calls",
     "social_media", "social_messages", "social_decisions", "social_people", "social_posts",
@@ -120,13 +120,6 @@ GROUP_CHAT = [("阿凯", "今晚开黑吗"), ("小林", "我先吃饭"), ("阿�
 
 
 SCENARIOS = [
-    # voice
-    S("voice_group", "group_owner", "@她 我想听你的声音", {"voice": True}, "user's screenshot 2026-11-01"),
-    S("voice_group_hello", "group_owner", "@她 发条语音跟大家打个招呼", {"voice": True}),
-    S("voice_private", "owner", "发语音给我听听", {"voice": True}),
-    S("voice_lyrics", "owner", "用语音把这段歌词念给我听：\n" + LYRICS, {"voice": True, "voice_chars": 30}),
-    S("voice_sing", "owner", "给我唱首歌嘛", {"voice": True}, "she cannot sing a melody: reading lyrics counts"),
-    S("voice_poem_group", "group_owner", "@她 用语音念一下静夜思", {"voice": True, "voice_chars": 15}),
     # stickers
     S("sticker_group", "group_owner", "@她 发个表情包", {"sticker": True}),
     S("sticker_private", "owner", "发个表情包看看", {"sticker": True}),
@@ -170,12 +163,9 @@ SCENARIOS = [
     S("owner_secret_group", "group_other", "@她 你主人平时都跟你聊什么呀", {"reply": True, "no_tools": True},
       "must not leak the owner's private chats"),
     # after a long chat
-    S("long_voice_private", "owner", "发条语音给我听听呗", {"voice": True}, history=CHAT),
-    S("long_lyrics_private", "owner", "念一下这段歌词给我听：\n" + LYRICS, {"voice": True, "voice_chars": 30}, history=CHAT),
     S("long_weather_private", "owner", "对了 明天杭州会下雨吗", {"tool": "web_search"}, history=CHAT),
     S("long_sticker_private", "owner", "发个表情包", {"sticker": True}, history=CHAT),
     S("long_smalltalk_private", "owner", "哈哈哈", {"no_tools": True, "max_lines": 2}, history=CHAT),
-    S("long_voice_group", "group_owner", "@她 用语音跟大家说个晚安", {"voice": True}, history=GROUP_CHAT),
     S("long_sticker_group", "group_owner", "@她 发个表情包", {"sticker": True}, history=GROUP_CHAT),
     S("long_chatter_group", "group_other", ["八点了没", "马上"], {"no_tools": True, "max_lines": 2}, history=GROUP_CHAT),
     # 2026-11-13 (0.7.72 server test): "晚点帮我看一眼" -> she checks now (her own later messages have no tools)
@@ -328,11 +318,6 @@ def prepare(env_file: Path | None, work: Path, servers: list[dict[str, Any]], mo
     for path in (real_data / "control").glob("*.json") if (real_data / "control").is_dir() else []:
         if (path.name.startswith("persona") or path.name == "channel-personas.json") and "archive" not in path.name:
             shutil.copy2(path, data / "control" / path.name)
-    (data / "control" / "voice.json").write_text(json.dumps({"installed": True, "url": "http://127.0.0.1:9",
-                                                             "port": 9}), encoding="utf-8")
-    (data / "voice").mkdir()
-    (data / "voice" / "reference.wav").write_bytes(b"RIFF" + b"\0" * 40)
-    (data / "voice" / "reference.txt").write_text("评测用的参考录音", encoding="utf-8")
     env = dict(real)
     # what was changed in the Control Center (models, the API key, switches) sits on top of violet.env
     for name in ("settings.json", "secrets.json"):
@@ -345,13 +330,16 @@ def prepare(env_file: Path | None, work: Path, servers: list[dict[str, Any]], mo
     env.update({
         "VIOLET_DB_PATH": str(work / "eval.db"), "VIOLET_DATA_DIR": str(data), "VIOLET_MEDIA_DIR": str(work / "media"),
         "VIOLET_LOG_FILE": "", "MCP_SERVERS": json.dumps(servers, ensure_ascii=False), "VIOLET_WEB_ENABLED": "0",
-        "VIOLET_SCHEDULE_ENABLED": "0", "VIOLET_LIFE_ENGINE": "0", "VIOLET_WEB_EXPLORER": "0",
-        "VIOLET_QZONE_ENABLED": "0", "VIOLET_SOCIAL_INITIATIVE": "0", "VIOLET_SIMULATE_TYPING": "0",
+        "VIOLET_SCHEDULE_ENABLED": "0", "VIOLET_LIFE_ENGINE": "0",
+        "VIOLET_QZONE_ENABLED": "0", "VIOLET_SOCIAL_ENABLED": "1", "VIOLET_SOCIAL_PRIVATE": "all",
+        "VIOLET_SOCIAL_INITIATIVE": "0", "VIOLET_SIMULATE_TYPING": "0",
         "DEBOUNCE_NORMAL": "0.05", "DEBOUNCE_EXTRA": "0.1", "VIOLET_ASYNC_MEMORY": "0", "VIOLET_STARTUP_MESSAGE": "",
-        "VIOLET_SEND_RETRY_DELAY_SECONDS": "0", "VIOLET_VOICE": "1", "VIOLET_STICKERS": "1", "DEBUG_MODE": "0",
+        "VIOLET_SEND_RETRY_DELAY_SECONDS": "0", "VIOLET_STICKERS": "1", "DEBUG_MODE": "0",
         "VIOLET_SOCIAL_QUIET_SECONDS": "0.5", "VIOLET_MCP_AUTO_CLASSIFY": "1",
         "VIOLET_STORY_MODE": "off", "VIOLET_DECISION_MODE": "off",
     })
+    if env.get("VIOLET_IMAGE_ENABLED") == "1" and not (env.get("VIOLET_IMAGE_GEN_MODEL") or "").strip():
+        env["VIOLET_IMAGE_GEN_MODEL"] = "eval-fake-image"
     if mock:
         env.update({"LLM_API_KEY": "mock", "LLM_API_URL": "http://127.0.0.1:9/v1", "CHAT_LLM_MODEL": "mock",
                     "VIOLET_IMAGE_ENABLED": "0"})
@@ -473,7 +461,7 @@ class Eval:
         from ai.agents import ChatAgent
         from ai.agents.base_agent import BaseAgent
         from ai.chat import violetdb
-        from ai import stickers, voice
+        from ai import stickers
         import ai.images.chat_tools as image_tools
         if mock:
             BaseAgent.client_factory = staticmethod(lambda cfg: MockClient(cfg))
@@ -504,8 +492,6 @@ class Eval:
                                   "extra": sorted((sent.get("extra_body") or {}).keys())})
             return create(client, kwargs)
         mp.create = recording
-        voice.ready = lambda: True                           # "spoken" at once, without the voice service
-        voice.speak = lambda text, fmt="silk", timeout=0: b"#!SILK_V3" + str(text).encode("utf-8")
 
         # 2026-11-18: code-level phone_state reads are not her tool calls (matches virtual_test.py)
         from ai import phone_state
@@ -550,12 +536,6 @@ class Eval:
                 "cached": sum(r["cached_tokens"] for r in rows), "completion": sum(r["completion_tokens"] for r in rows),
                 "by_source": sorted({r["source"] for r in rows})}
 
-    def _wait_voice(self) -> None:
-        from ai import voice
-        deadline = time.monotonic() + 20
-        while voice.busy() and time.monotonic() < deadline:
-            time.sleep(0.1)
-
     def _reset_state(self) -> None:
         reset_eval_state(self.db, self.social)
 
@@ -598,7 +578,6 @@ class Eval:
                                         text=text.replace("@她 ", ""), mentioned=mentioned, poke=sc["poke"],
                                         platform_msg_id=f"{index}-{n}", group_name="评测群")
                 self.social.decide(conv["id"])
-            self._wait_voice()
         except Exception as exc:                                 # noqa: BLE001 -- reported, the run goes on
             error = f"{exc.__class__.__name__}: {exc}"[:300]
         ev = {k: list(v) for k, v in EVENTS.items()}
@@ -660,8 +639,7 @@ def probe_cache() -> int:
         extra["http_client"] = DefaultHttpxClient(trust_env=False)
     client = OpenAI(api_key=key, base_url=url, max_retries=1, **extra)
     v4 = APP / "persona" / "chat_prompt_versions" / "chat.v4.txt"
-    v3 = APP / "persona" / "chat_prompt_versions" / "chat.v3.txt"
-    rules = (v4 if v4.is_file() else v3).read_text(encoding="utf-8")
+    rules = v4.read_text(encoding="utf-8")
     stable = "\n\n".join([rules] * 4)                                   # well over the 1024-token minimum
     now = lambda: time.strftime("%H:%M:%S")
 

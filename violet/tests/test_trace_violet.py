@@ -57,9 +57,9 @@ def test_written_even_when_the_log_level_keeps_only_problems(monkeypatch):
 
 def test_settings_group_and_log_page_filter(violetdb, tmp_path, monkeypatch):
     from ai.control_config import BY_KEY, GROUPS
-    assert BY_KEY["VIOLET_TRACE"].group == "logs" and BY_KEY["VIOLET_TRACE"].default is False
-    assert BY_KEY["VIOLET_TRACE_CONTENT"].default == "short" and BY_KEY["VIOLET_LOG_LEVEL"].group == "logs"
-    assert GROUPS["logs"] == "日志与排查"
+    assert BY_KEY["VIOLET_TRACE"].group == "system" and BY_KEY["VIOLET_TRACE"].default is False
+    assert BY_KEY["VIOLET_TRACE_CONTENT"].default == "short" and BY_KEY["VIOLET_LOG_LEVEL"].group == "system"
+    assert "system" in GROUPS
     log = tmp_path / "main.log"
     log.write_text("2026-10-28 21:13:00,000 INFO [violet.trace] [turn t-1] 收到消息 · 内容=今天杭州什么天气\n"
                    "2026-10-28 21:13:00,100 INFO [violet.runtime] [turn t-1] something else\n", encoding="utf-8")
@@ -74,6 +74,6 @@ def test_settings_group_and_log_page_filter(violetdb, tmp_path, monkeypatch):
     monkeypatch.delenv("VIOLET_TRACE", raising=False)
     d = c.get("/api/control/logs?logger=violet.trace").get_json()["data"]
     assert d["trace_enabled"] is False and [e["message"] for e in d["entries"]] == ["收到消息 · 内容=今天杭州什么天气"]
-    html = (__import__("pathlib").Path(__file__).resolve().parent.parent / "wx_ilink_py" / "templates" / "control.html"
-            ).read_text(encoding="utf-8")
-    assert 'id="log-trace"' in html
+    js = (__import__("pathlib").Path(__file__).resolve().parent.parent / "web" / "static" / "app" / "views" / "system.js"
+          ).read_text(encoding="utf-8")
+    assert 'id: "log-trace"' in js

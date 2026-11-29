@@ -284,6 +284,7 @@ def test_the_group_decision_looks_it_up_then_answers(monkeypatch):
 
 
 def test_a_picture_she_drew_goes_to_the_group(db, monkeypatch, tmp_path):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.images.media import MediaAssetStore
     from ai.social.store import SocialStore
     from tests.test_qq_social_violet import say as decide_with
@@ -325,6 +326,7 @@ def _quiet_group(db, peer="700", quiet_minutes=40, self_minutes=None):
 
 
 def test_a_quiet_group_may_hear_from_her_first(db, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from tests.test_qq_social_violet import say as decide_with
     monkeypatch.setattr(db, "now", lambda: "2026-10-30T15:00:00")
     conv = _quiet_group(db)

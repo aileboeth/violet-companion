@@ -5,8 +5,6 @@ group, what she said in groups lately), so she still talked about what was "forg
 from then on the model only sees what was said after it. Nothing is deleted -- the 聊天记录 page shows everything.
 
   <data>/control/context-cut.json   {"owner": time, "social": time, "conversations": {"<id>": time}}
-
-Test mode (ai/test_mode.py) is one more cut while it is on: the later of the two counts.
 """
 
 from __future__ import annotations
@@ -99,15 +97,13 @@ def _later(*times: str | None) -> str | None:
 
 
 def owner_since() -> str | None:
-    from ai import test_mode
-    return _later(_owner_cut(_read()), test_mode.since())
+    return _owner_cut(_read())
 
 
 def social_since(conversation_id: int | None = None) -> str | None:
-    from ai import test_mode
     data = _read()
     one = (data.get("conversations") or {}).get(str(conversation_id)) if conversation_id is not None else None
-    return _later(data.get("social"), one, test_mode.since())
+    return _later(data.get("social"), one)
 
 
 def owner_floor(at: str | None = None) -> str:

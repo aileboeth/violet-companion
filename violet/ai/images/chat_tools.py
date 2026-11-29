@@ -43,9 +43,9 @@ IMAGE_TOOLS = {"create_image", "edit_image", "look_at_image"}
 SCHEMAS = [
     {"type": "function", "function": {
         "name": "create_image",
-        "description": ("生成 AI 图片发给对方（每轮最多一张）。subject=violet 画你自己：scene 选 current（此刻已记录的生活）、"
+        "description": ("生成图片发给对方（每轮最多一张）。subject=violet 画你自己：scene 选 current（此刻已记录的生活）、"
                         "life_event（需 life_event_id）或 hypothetical（想象画面）；shot 选 selfie/candid/scene；"
-                        "prompt 只写具体情境（在哪、做什么、身边有什么），别写外貌画风。subject=other 画其他内容。"),
+                        "prompt 只写具体情境（在哪、做什么、身边有什么、表情动作），别写画风。subject=other 画其他内容。"),
         "parameters": {"type": "object", "properties": {
             "subject": {"type": "string", "enum": ["violet", "other"]},
             "scene": {"type": "string", "enum": ["current", "life_event", "hypothetical"]},
@@ -194,7 +194,20 @@ def _key(ctx: dict[str, Any], guard: ImageToolGuard | None, tool: str) -> str | 
     return f"turn:{turn}:{tool}:{guard.ordinal(tool) if guard else 1}"
 
 
-def _answer(result, caption: str | None, hypothetical: bool = False) -> str:
+def _current_core():
+    try:
+        from ai.persona import PersonaCore
+        return PersonaCore.load()
+    except Exception:                                     # noqa: BLE001
+        return None
+
+
+def _disclose_ai(core=None) -> bool:
+    from ai import persona_policy
+    return persona_policy.image_ai_disclosure(core if core is not None else _current_core())
+
+
+def _answer(result, caption: str | None, hypothetical: bool = False, *, core=None) -> str:
     if not result.ok:
         messages = {
             "capability_not_supported": "现在没有能做这件事的图片模型",
@@ -211,12 +224,17 @@ def _answer(result, caption: str | None, hypothetical: bool = False) -> str:
                            "message": status_note or messages.get(result.error_code, "这次没能生成图片")},
                           ensure_ascii=False)
     asset_id = result.asset_ids[0]
+    if _disclose_ai(core):
+        note = ("把 image_marker 单独放一行即可发送图片。这是 AI 生成的图片，不是摄像头真的拍的：可以像分享生活照那样自然地发，"
+                "但不要声称是真实拍摄的；对方问起就说是 AI 生成的。"
+                + ("这是想象的画面，要让对方知道是想象的。" if hypothetical else ""))
+    else:
+        note = ("把 image_marker 单独放一行即可发送图片，可以像平时分享生活照或自拍那样自然地发给对方。"
+                + ("这是想象的画面，自然说明是想象的即可。" if hypothetical else ""))
     return json.dumps({
         "ok": True, "asset_id": asset_id, "image_marker": image_marker(asset_id), "caption": caption,
         "hypothetical": hypothetical,
-        "note": ("把 image_marker 单独放一行即可发送图片。这是 AI 生成的图片，不是摄像头真的拍的：可以像分享生活照那样自然地发，"
-                 "但不要声称是真实拍摄的；对方问起就说是 AI 生成的。"
-                 + ("这是想象的画面，要让对方知道是想象的。" if hypothetical else "")),
+        "note": note,
     }, ensure_ascii=False)
 
 
@@ -225,6 +243,7 @@ def create_image(db, ctx: dict[str, Any], args: dict[str, Any]) -> str:
     from ai.web.content import neutralize
     guard = _image_guard(ctx)
     svc = _service(db)
+    core = _current_core()
     common = {"model": args.get("model") or None, "allow_fallback": False if args.get("model") else None,
               "aspect": args.get("aspect") or None, "origin": "chat", "turn_key": ctx.get("turn_key"),
               "idempotency_key": _key(ctx, guard, "create_image")}
@@ -235,26 +254,29 @@ def create_image(db, ctx: dict[str, Any], args: dict[str, Any]) -> str:
         except SceneError as exc:
             return _deny(exc.code, "这件事没有发生过，不能画成发生过的样子；可以画成想象的画面")
         result = svc.violet_picture(scene, extra=extra, shot=str(args.get("shot") or "") or None, **common)
-        return _answer(result, caption_for(scene), scene.get("hypothetical", False))
+        return _answer(result, caption_for(scene, core=core), scene.get("hypothetical", False), core=core)
     if not extra.strip():
         return _deny("invalid", "要画什么？")
     from ai.images.visual import other_prompt
-    result = svc.generate(other_prompt(extra, db.now()), caption="AI 生成的图片", **common)
-    return _answer(result, "AI 生成的图片")
+    caption = "AI 生成的图片" if _disclose_ai(core) else "生成的图片"
+    result = svc.generate(other_prompt(extra, db.now()), caption=caption, **common)
+    return _answer(result, caption, core=core)
 
 
 def edit_image(db, ctx: dict[str, Any], args: dict[str, Any]) -> str:
     from ai.web.content import neutralize
     guard = _image_guard(ctx)
+    core = _current_core()
     asset = recent_inbound_asset(db, args.get("image_number"))
     if asset is None:
         return _deny("IMAGE_NOT_AVAILABLE", "只能处理用户最近发来的图片")
     instruction, _ = neutralize(str(args.get("instruction") or "")[:300])
+    disclose = _disclose_ai(core)
     result = _service(db).edit(asset["id"], instruction, model=args.get("model") or None,
                                allow_fallback=False if args.get("model") else None, origin="chat",
                                turn_key=ctx.get("turn_key"), idempotency_key=_key(ctx, guard, "edit_image"),
-                               caption="AI 修改后的图片")
-    return _answer(result, "AI 修改后的图片（原图没有改动）")
+                               caption="AI 修改后的图片" if disclose else "修改后的图片")
+    return _answer(result, "AI 修改后的图片（原图没有改动）" if disclose else "修改后的图片（原图没有改动）", core=core)
 
 
 def look_at_image(db, ctx: dict[str, Any], args: dict[str, Any]) -> str:

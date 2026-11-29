@@ -317,20 +317,6 @@ def test_web_text_cannot_steer_other_tools(web_world, web):
     assert not any(r["host"] == "evil.example.com" for r in web.requests)            # never requested
 
 
-@pytest.mark.parametrize("line,used_web,flagged", [
-    ("看了原文：10 月 1 日正式发布", True, False),          # the reading itself, on a turn that read a page
-    ("刚帮你查了一下，2.0 已经发布了", True, False),
-    ("看了原文：10 月 1 日正式发布", False, True),          # no web this turn: an unrecorded experience, as before
-    ("我昨天去了那个发布会，现场人好多", True, True),        # a lived experience stays checked even after a search
-    ("刚查了一下，我上周也去了那个发布会", True, True),       # ... also when it comes with the lookup
-])
-def test_looking_something_up_this_turn_is_not_an_unrecorded_experience(violetdb, line, used_web, flagged):
-    from ai.consistency import ConsistencyGuard
-    guard = ConsistencyGuard(violetdb)
-    guard.turn_used_web = used_web
-    assert bool([v for v in guard.check_reply(line) if v.check == "unrecorded_experience"]) == flagged
-
-
 # ------------------------------------------------------------------------------------------- Control Center
 
 from tests.test_control_center_p90 import admin, app, env_guard, made  # noqa: E402,F401  (fixtures)

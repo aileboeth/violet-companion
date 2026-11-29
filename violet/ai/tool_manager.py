@@ -603,20 +603,9 @@ def abilities_note(catalog: Catalog, direct: list[str] | None = None) -> str:
         lines.append(f"- {u['server']} 这次连不上，它的工具用不了")
     if catalog.disabled:
         lines.append("- 主人关掉的工具：" + "、".join(sorted(catalog.disabled)[:12]))
-    try:                                                     # 2026-11-01: it was missing, and "unlisted = cannot"
-        from ai import voice
-        lines.append("- 语音：可以，放进 <voice></voice>（不重复发字）" if voice.ready()
-                     else "- 语音：未就绪，发不了语音")
-    except Exception:                                        # noqa: BLE001
-        logger.debug("voice state unavailable", exc_info=True)
     lines.append("- 提醒：对方要到点提醒/叫起床（含睡前顺口说），必须先调 set_reminder（光口头答应不会发；"
                  "没说几点先按以前定过的时间设好并说明，从没定过才问；提醒只有你这里能设），取消用 cancel_reminder")
     lines.append("- 记忆：自动记；查旧事用 query_memory")
-    from ai import memes                                     # 2026-11-12
-    if memes.enabled():
-        lines.append("- 梗：不熟的新词用 look_up_meme"
-                     + ("" if memes.wiki_available() else "（仅限对方教过的）")
-                     + "，讲明白后 remember_meme")
     from ai import mood
     if mood.enabled():
         lines.append("- 心情：对方真心夸/谢/哄（→better）或认真凶/嫌弃/赶走（→worse）时先调 note_feeling（哪怕嘴上客气带过、退一步或发表情包；闲聊和玩笑互损不用）")

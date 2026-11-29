@@ -22,10 +22,20 @@ def _bond(db) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ who you are now
-def test_the_first_chat_is_a_first_meeting_and_she_is_not_next_to_you(db, data_dir):
+def test_the_first_chat_is_a_first_meeting_and_she_is_not_next_to_you(db, data_dir, monkeypatch):
+    from ai import persona_policy
     from ai.context_engine import ContextEngine
+    # Default (immersive): first meeting stays; no APART phone-distance restriction and no forced AI disclosure
     text = _bond(db)
-    assert ContextEngine.FIRST_MEETING in text and ContextEngine.APART in text and ContextEngine.IDENTITY in text
+    assert ContextEngine.FIRST_MEETING in text and "隔着手机" not in text and ContextEngine.IDENTITY not in text
+    assert not hasattr(ContextEngine, "APART")
+    # Explicit transparent policy still injects ContextEngine.IDENTITY
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    assert ContextEngine.IDENTITY in _bond(db)
+    # Explicit in_character policy injects the gentle in-character guidance
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "in_character")
+    assert persona_policy.OWNER_IDENTITY_IN_CHARACTER in _bond(db)
+    monkeypatch.delenv("VIOLET_IDENTITY_POLICY", raising=False)
     db.add_message("user", "incoming", "text", "你好呀")
     db.add_message("user", "incoming", "text", "我叫小周")
     bond_later = _bond(db)
@@ -40,12 +50,12 @@ def test_only_a_persona_whose_story_puts_her_with_you_may_meet_you(db, data_dir)
     from ai.context_engine import ContextEngine
     pt.switch(db, "quiet", "keep")
     text = _bond(db)
-    assert "在同一所学校、住得也近" in text and ContextEngine.APART not in text
+    assert "在同一所学校、住得也近" in text and "隔着手机" not in text
     assert "长什么样、穿什么，只按对方自己说的" in text and ContextEngine.RECORDS_NOTE in text
     pt.switch(db, "stepsister", "keep")
     assert "你们住在一起" in _bond(db)
     pt.switch(db, "violet", "keep")
-    assert ContextEngine.APART in _bond(db)
+    assert "隔着手机" not in _bond(db)
     pt.switch(db, "ai", "keep")
     assert ContextEngine.IDENTITY not in _bond(db)                 # the AI persona says what it is itself
 
@@ -58,15 +68,27 @@ def test_a_chosen_relationship_is_given_not_guessed(db, data_dir):
 
 
 # ------------------------------------------------------------------------------------------------ what she is
-def test_to_the_owner_she_may_dodge_but_never_claims_to_be_human(db, data_dir):
+def test_to_the_owner_she_may_dodge_but_never_claims_to_be_human(db, data_dir, monkeypatch):
     from ai.consistency import ConsistencyGuard
+    from ai.social.prompts import HARD_RULES, _hard_rules
     guard = ConsistencyGuard(db)
+    # Default (immersive): non-AI persona is not blocked on identity_conflict, and social HARD_RULES stays clean
+    for fine in ("你才AI", "我才不是AI呢，哼", "你猜", "我是不是AI重要吗", "我是真人啊"):
+        assert not [v for v in guard._persona_violations(fine) if v.check == "identity_conflict"], fine
+    assert "不要否认" not in HARD_RULES and "不要否认" not in _hard_rules()
+    # Explicit transparent policy enforces CLAIMS_HUMAN_RE while still allowing playful dodging
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
     for fine in ("你才AI", "我才不是AI呢，哼", "你猜", "我是不是AI重要吗"):
         assert not [v for v in guard._persona_violations(fine) if v.check == "identity_conflict"], fine
     for wrong in ("我是真人啊", "我也是个活人", "我就是人类"):
         assert [v for v in guard._persona_violations(wrong) if v.check == "identity_conflict"], wrong
-    from ai.social.prompts import HARD_RULES
-    assert "有人认真问你是不是 AI" in HARD_RULES and "不要否认" in HARD_RULES     # other people: not denied
+    # Social identity transparent (via follow -> transparent or explicit VIOLET_SOCIAL_IDENTITY_POLICY=transparent)
+    social_rules = _hard_rules()
+    assert "有人认真问你是不是 AI" in social_rules and "不要否认" in social_rules
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "immersive")
+    monkeypatch.setenv("VIOLET_SOCIAL_IDENTITY_POLICY", "transparent")
+    social_rules_explicit = _hard_rules()
+    assert "有人认真问你是不是 AI" in social_rules_explicit and "不要否认" in social_rules_explicit
 
 
 # ------------------------------------------------------------------------------------------------ reminders
@@ -91,17 +113,6 @@ def test_reminders_are_shown_as_the_records_say(db, data_dir):
     assert f"#{soon}" in text and "还没到时间" in text
     assert f"#{late}" in text and "时间到了，系统正在发，还没发出去" in text
     assert "喝水" in text and "已经提醒过了（发的是：该喝水啦）" in text
-
-
-# ------------------------------------------------------------------------------------------------ said once
-def test_a_line_the_voice_already_says_is_not_sent_again():
-    from ai.chat_output import normalize_chat_output
-    raw = ("鸡腿饭好，批准了。去排队吧，别急着回我，好好吃完再拍。我在这儿等着。\n"
-           "<voice>鸡腿饭挺好，能吃上肉就行。</voice>\n<voice>你先去排队吧，不用急着回我，好好吃完饭再拍给我看</voice>\n"
-           "排到了记得先吃两口再拍，菜别凉了")
-    out = normalize_chat_output(raw, sticker_for_label=None, sticker_for_description=None)["messages"]
-    assert [m["type"] for m in out] == ["voice", "voice", "text"]
-    assert out[-1]["content"].startswith("排到了")
 
 
 # ------------------------------------------------------------------------------------------------ memory: who is who

@@ -24,22 +24,23 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1]
 WEB = APP / "wx_ilink_py"
+NEW_WEB = APP / "web"
 OUT = WEB / "i18n"
 CJK = re.compile(r"[㐀-鿿！-～、-】]")
 HAN = re.compile(r"[㐀-鿿]")
-LANGS = ("en", "zh-TW", "ja", "ko", "es", "fr", "de", "ru", "pt-BR")
+LANGS = ("en",)
 
 # Python modules whose strings are shown on the page (labels, help, errors, diagnoses, progress notes)
 PY_FILES = [
+    "web/app.py", "db/maintenance.py",
     "wx_ilink_py/auth.py", "wx_ilink_py/channel_routes.py", "wx_ilink_py/control_routes.py", "wx_ilink_py/image_routes.py",
     "wx_ilink_py/mcp_routes.py", "wx_ilink_py/ops_page_routes.py", "wx_ilink_py/ops_routes.py",
     "wx_ilink_py/persona_routes.py", "wx_ilink_py/phone_mcp_routes.py", "wx_ilink_py/profile_routes.py",
     "wx_ilink_py/qq_routes.py", "wx_ilink_py/restart.py", "wx_ilink_py/routes.py", "wx_ilink_py/schedule_routes.py",
-    "wx_ilink_py/setup_routes.py", "wx_ilink_py/voice_routes.py", "wx_ilink_py/web_routes.py",
+    "wx_ilink_py/setup_routes.py", "wx_ilink_py/web_routes.py",
     "ai/control_config.py", "ai/permissions.py", "ai/mcp_admin.py", "ai/diagnostics.py", "ai/root_tasks.py",
     "ai/persona_templates.py", "ai/context_cut.py", "ai/schedule/importer.py", "ai/schedule/school_xls.py",
-    # 2026-11-09 (found by rendering every tab in English): setup checklist, log page, download sources, voice install
-    "ai/setup_status.py", "ai/log_viewer.py", "ai/updates.py", "tools/violet_sources.py", "tools/violet_voice.py",
+    "ai/setup_status.py", "ai/log_viewer.py", "ai/updates.py", "tools/violet_sources.py",
 ]
 # modules that also hold model prompts: only the named dicts / the text arguments of the named calls reach the page
 PY_PARTS = {
@@ -323,14 +324,18 @@ def collect() -> dict[str, list[str]]:
                 add(key[2:], where)
 
     page = Page()
-    page.feed((WEB / "templates" / "control.html").read_text(encoding="utf-8"))
+    html_path = NEW_WEB / "templates" / "control.html"
+    if not html_path.is_file():
+        html_path = WEB / "templates" / "control.html"
+    page.feed(html_path.read_text(encoding="utf-8"))
     for s in page.out:
         add(s, "control.html")
-    for js in sorted((WEB / "static").glob("*.js")):
-        if js.name == "control_i18n.js":
+    for js in sorted((NEW_WEB / "static").rglob("*.js")):
+        if js.name == "i18n.js":
             continue
+        rel_js = js.relative_to(NEW_WEB / "static").as_posix()
         for s in split_lines(JS(js.read_text(encoding="utf-8")).scan()):
-            add(s, js.name)
+            add(s, rel_js)
     for rel in PY_FILES:
         path = APP / rel
         if path.is_file():

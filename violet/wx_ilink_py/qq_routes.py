@@ -249,7 +249,9 @@ def register_qq_routes(app: Flask, violetdb, runtime) -> None:
         from ai.stickers import SOURCES
         return {"id": row["id"], "description": row.get("description") or "", "source": row["source"],
                 "source_text": SOURCES.get(row["source"], row["source"]), "source_detail": row.get("source_detail"),
-                "enabled": bool(row["enabled"]), "use_count": row["use_count"], "last_used_at": row.get("last_used_at"),
+                "enabled": bool(row["enabled"]), "auto_flag": row.get("auto_flag"),
+                "admin_override": bool(row.get("admin_override")),
+                "use_count": row["use_count"], "last_used_at": row.get("last_used_at"),
                 "created_at": row["created_at"], "mime_type": row["mime_type"], "size": row["size"]}
 
     @app.get("/api/control/stickers")
@@ -293,11 +295,9 @@ def register_qq_routes(app: Flask, violetdb, runtime) -> None:
         except stickers.StickerError as exc:
             return bad(str(exc))
         if not row.get("description"):
-            described = stickers.describe(stickers.path_of(row))
+            described, _flag = stickers.describe_with_flag(stickers.path_of(row))
             if described:
-                verdict = stickers.verdict_of(described)
-                row = stickers.update(violetdb, row["id"], description=described,
-                                      enabled_flag=None if verdict == "ok" else False) or row
+                row = stickers.update(violetdb, row["id"], description=described) or row
         return ok(sticker_public(row))
 
     @app.post("/api/control/stickers/import-qq")
@@ -315,7 +315,7 @@ def register_qq_routes(app: Flask, violetdb, runtime) -> None:
     def control_sticker_pack_status():
         from ai import sticker_pack
         return ok({**sticker_pack.status(), "missing": len(sticker_pack.missing(violetdb)),
-                   "size": len(sticker_pack.PACK)})
+                   "size": len(sticker_pack.pack_for_persona())})
 
     @app.post("/api/control/stickers/pack")
     def control_sticker_pack():                     # 2026-10-31: a starter set drawn with the owner's image model
@@ -328,14 +328,16 @@ def register_qq_routes(app: Flask, violetdb, runtime) -> None:
     @app.post("/api/control/stickers/<int:sticker_id>")
     def control_sticker_update(sticker_id: int):
         from ai import stickers
-        if stickers.get(violetdb, sticker_id) is None:
+        existing = stickers.get(violetdb, sticker_id)
+        if existing is None:
             return bad("没有这个表情包", 404)
         body = request.get_json(silent=True) or {}
         if body.get("describe") is True:
-            text = stickers.describe(stickers.path_of(stickers.get(violetdb, sticker_id)))
+            text, _flag = stickers.describe_with_flag(stickers.path_of(existing))
             if not text:
                 return bad("识图没有成功：看看“图片与表情包”页的识图测试")
-            body["description"] = text
+            row = stickers.update(violetdb, sticker_id, description=text)
+            return ok(sticker_public(row))
         row = stickers.update(violetdb, sticker_id, description=body.get("description"),
                               enabled_flag=body.get("enabled") if "enabled" in body else None)
         return ok(sticker_public(row))

@@ -256,6 +256,9 @@ class SnowLumaChannel(ChannelAdapter):
         message. Returns how many were added. Never raises."""
         from datetime import datetime
         from ai import trace
+        from ai.social.engine import social_enabled
+        if not social_enabled():
+            return 0
         social = self._social()
         if social is None:
             return 0
@@ -422,6 +425,9 @@ class SnowLumaChannel(ChannelAdapter):
                                  daemon=True, name="qq-lookup").start()
                 return 1
             return 1 if self.deliver(self._inbound(event, segments)) else 0
+        from ai.social.engine import social_enabled
+        if not social_enabled():
+            return 0
         social = self._social()
         if social is None:
             return 0
@@ -503,6 +509,9 @@ class SnowLumaChannel(ChannelAdapter):
             return 1 if self.deliver(InboundMessage(channel=self.channel_id, channel_type=self.channel_type, peer_id=user,
                                                     dedup_key=f"nc:{self.channel_id}:{key}",
                                                     parts=[Part("text", "[拍了拍你]")], message_id=key)) else 0
+        from ai.social.engine import social_enabled
+        if not social_enabled():
+            return 0
         social = self._social()
         if social is None:
             return 0
@@ -713,44 +722,28 @@ class SnowLumaChannel(ChannelAdapter):
         self._note_sent("private", peer_id, data, "[表情包]")
         return {"ok": True, "message_id": (data or {}).get("message_id")}
 
-    @staticmethod
-    def _voice_segment(path: str) -> dict[str, Any]:
-        encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
-        return {"type": "record", "data": {"file": f"base64://{encoded}"}}
-
-    def send_voice(self, peer_id: str, path: str) -> dict[str, Any]:
-        """2026-10-31: a voice message (QQ's silk from ai/voice.py)."""
-        data = self.call("send_private_msg", {"user_id": int(peer_id), "message": [self._voice_segment(path)]},
-                         timeout=60)
-        self._remember((data or {}).get("message_id"), "[一条语音]", True)
-        self._note_sent("private", peer_id, data, "[语音]")
-        return {"ok": True, "message_id": (data or {}).get("message_id")}
-
     def send_to(self, kind: str, peer_id: str, text: str | None, reply_to: str | None = None,
-                sticker_path: str | None = None, image_path: str | None = None,
-                voice_path: str | None = None) -> str | None:
+                sticker_path: str | None = None, image_path: str | None = None) -> str | None:
         """The social engine's send: a group or someone's private chat, optionally quoting a message; text, one
         sticker of her collection, or (2026-10-30) one picture she drew."""
         message: list[dict[str, Any]] = []
         if reply_to:
             message.append({"type": "reply", "data": {"id": str(reply_to)}})
-        if voice_path:                                   # a voice message stands alone (no quote)
-            message = [self._voice_segment(voice_path)]
-        elif sticker_path:
+        if sticker_path:
             message.append(self._sticker_segment(sticker_path))
         elif image_path:
             encoded = base64.b64encode(Path(image_path).read_bytes()).decode("ascii")
             message.append({"type": "image", "data": {"file": f"base64://{encoded}"}})
         else:
             message.append({"type": "text", "data": {"text": text or ""}})
-        timeout = 60 if (sticker_path or image_path or voice_path) else None
+        timeout = 60 if (sticker_path or image_path) else None
         extra = {"timeout": timeout} if timeout else {}
         if kind == "group":
             data = self.call("send_group_msg", {"group_id": int(peer_id), "message": message}, **extra)
         else:
             data = self.call("send_private_msg", {"user_id": int(peer_id), "message": message}, **extra)
         self.status_info.sent += 1
-        self._note_sent(kind, peer_id, data, text or ("[语音]" if voice_path else "[表情包]" if sticker_path else "[图片]"))
+        self._note_sent(kind, peer_id, data, text or ("[表情包]" if sticker_path else "[图片]"))
         return str((data or {}).get("message_id") or "") or None
 
     # -- 2026-11-10: more of what QQ can do through SnowLuma (each one an OneBot action; errors are raised) ----------

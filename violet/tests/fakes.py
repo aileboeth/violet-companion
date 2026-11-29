@@ -265,7 +265,7 @@ class ScenarioClock:
         return self.now()
 
 
-_CLOCK_MODULES = ("ai.settings", "ai.memory_model", "ai.life_engine", "ai.life_scheduler")
+_CLOCK_MODULES = ("ai.settings", "ai.memory_model", "ai.life_scheduler")
 
 
 def install_clock(clock: ScenarioClock) -> list[tuple[Any, Any]]:

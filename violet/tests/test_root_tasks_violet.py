@@ -304,10 +304,8 @@ def test_update_now_starts_the_dialog_from_queued(admin, env_guard, monkeypatch)
 
 
 def test_page_scripts_build_no_html():
-    root = Path(__file__).resolve().parent.parent / "wx_ilink_py"
-    for name in ("control.js", "control_phone.js", "control_setup.js"):
-        js = (root / "static" / name).read_text(encoding="utf-8")
+    app_dir = Path(__file__).resolve().parent.parent / "web" / "static" / "app"
+    for p in sorted(app_dir.rglob("*.js")):
+        js = p.read_text(encoding="utf-8")
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
-            assert sink not in js, (name, sink)
-    assert "progressDialog" in (root / "static" / "control_phone.js").read_text(encoding="utf-8")
-    assert "progressDialog" in (root / "static" / "control_setup.js").read_text(encoding="utf-8")
+            assert sink not in js, (p.name, sink)

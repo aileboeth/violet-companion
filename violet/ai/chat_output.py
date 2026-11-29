@@ -46,15 +46,13 @@ def strip_stray_brackets(line: str) -> str:
 
 
 VOICE_TAG_RE = re.compile(r"<voice>(.*?)</voice>", re.S | re.I)
-VOICE_LINE = "[[语音]]"                                     # a line to be said (ai/voice.py), not written
 STICKER_TAG_RE = re.compile(r"<sticker[:：]\s*([^>\s]{1,12})\s*>", re.I)
 
 
 def expand_markup(text: str, sticker_for_label=None) -> str:
-    """2026-10-31: the markup of prompts written for other bots (the Aurabot persona, persona/templates/dafeiyu.json):
-    "|||" = a new message, <voice>…</voice> = a line starting with VOICE_LINE (a voice message), <sticker:开心> = a sticker of
-    her collection that fits the label ([[表情:N]]), dropped when none fits."""
-    text = VOICE_TAG_RE.sub(lambda m: "\n" + VOICE_LINE + " ".join(m.group(1).split()) + "\n", text or "")
+    """Expand third-party persona markup: '|||' = new message, <voice>…</voice> = plain text,
+    <sticker:开心> = matching sticker ([[表情:N]])."""
+    text = VOICE_TAG_RE.sub(lambda m: "\n" + " ".join(m.group(1).split()) + "\n", text or "")
 
     def sticker(m: re.Match) -> str:
         number = None
@@ -113,8 +111,8 @@ def replace_record_labels(text: str, sticker_for_description=_owner_sticker_for_
         return f"\n[[表情:{number}]]\n" if number else ""
     out = STICKER_LABEL_RE.sub(sticker, text or "")
     out, pictures = PICTURE_LABEL_RE.subn("", out)
-    out, voices = VOICE_LABEL_RE.subn(VOICE_LINE, out)
-    found += ["图片标签→去掉"] * pictures + ["语音标签→念出来"] * voices
+    out, voices = VOICE_LABEL_RE.subn("", out)
+    found += ["图片标签→去掉"] * pictures + ["语音标签→去掉"] * voices
     if found:
         try:
             from ai import trace
@@ -181,13 +179,8 @@ def normalize_chat_output(raw_content: str, sticker_for_label=_owner_sticker_for
                 stickers += 1
             pos = match.end()
         rest = line[pos:].strip()
-        if rest.startswith(VOICE_LINE):                      # 2026-10-31: said, not written (MessageSender)
-            spoken = rest[len(VOICE_LINE):].strip()
-            if spoken:
-                messages.append({"type": "voice", "content": spoken, "media_id": None})
-        elif rest:
+        if rest:
             messages.append({"type": "text", "content": rest, "media_id": None})
-    messages = said_once(messages)
     messages = dedup_adjacent_lines(messages)
     if not messages:
         return {"should_send": False, "messages": []}
@@ -234,25 +227,6 @@ def dedup_adjacent_lines(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
     return out
 
 
-def said_once(messages: list[dict[str, Any]], overlap: float = 0.4) -> list[dict[str, Any]]:
-    """2026-11-12 (virtual test, AI persona: a text "鸡腿饭好，批准了。去排队吧，别急着回我…" then two voice messages saying
-    the same): a voice message is the thing said; a text line of the same reply that the voice already says (most of
-    its character pairs are in the voice) is not sent again. Measured on that reply: the repeated line 0.48, the others
-    under 0.1."""
-    spoken = set().union(*(_bigrams(m["content"]) for m in messages if m.get("type") == "voice")) \
-        if any(m.get("type") == "voice" for m in messages) else set()
-    if not spoken:
-        return messages
-    out = []
-    for m in messages:
-        if m.get("type") == "text":
-            own = _bigrams(m["content"])
-            if own and len(own & spoken) / len(own) >= overlap:
-                continue
-        out.append(m)
-    return out
-
-
 def reply_limit() -> int:
     """2026-11-03 (user: 可自由配置每次回答发送的消息条数上限): VIOLET_REPLY_MAX_MESSAGES, 0 = no limit."""
     from ai.settings import env_int
@@ -260,15 +234,15 @@ def reply_limit() -> int:
 
 
 def cap_messages(messages: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """At most `limit` text / voice messages (images and the sticker do not count). The lines over the limit are not
+    """At most `limit` text messages (images and the sticker do not count). The lines over the limit are not
     dropped: they are joined into the last allowed text message, so nothing she said is lost."""
     if limit <= 0:
         return messages
     out: list[dict[str, Any]] = []
     spoken = 0
-    last: int | None = None                                 # the last allowed text / voice message
+    last: int | None = None                                 # the last allowed text message
     for msg in messages:
-        if msg.get("type") not in ("text", "voice"):
+        if msg.get("type") != "text":
             out.append(msg)
             continue
         if spoken < limit:

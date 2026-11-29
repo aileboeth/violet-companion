@@ -83,7 +83,20 @@ def test_only_the_chat_agent_gets_web_or_image_tools(monkeypatch):
     ("你拍的照片真好看", False),
     ("给你画了一张", False),
 ])
-def test_camera_claims(violetdb, line, flagged):
+def test_camera_claims(violetdb, monkeypatch, line, flagged):
     from ai.consistency import ConsistencyGuard
+    from ai.persona import PersonaCore
+    from ai.persona_templates import TEMPLATE_DIR
+    import json
+    # Default (immersive) non-AI persona does not flag camera_claim
+    monkeypatch.delenv("VIOLET_IDENTITY_POLICY", raising=False)
+    checks_imm = [v.check for v in ConsistencyGuard(violetdb).check_reply(line)]
+    assert "camera_claim" not in checks_imm, (line, checks_imm)
+    # AI persona enforces camera_claim even in immersive mode
+    ai_core = PersonaCore(json.loads((TEMPLATE_DIR / "ai.json").read_text(encoding="utf-8")), "ai-sha")
+    checks_ai = [v.check for v in ConsistencyGuard(violetdb, core=ai_core).check_reply(line)]
+    assert ("camera_claim" in checks_ai) is flagged, (line, checks_ai)
+    # Explicit transparent mode enforces camera_claim for non-AI personas too
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
     checks = [v.check for v in ConsistencyGuard(violetdb).check_reply(line)]
     assert ("camera_claim" in checks) is flagged, (line, checks)

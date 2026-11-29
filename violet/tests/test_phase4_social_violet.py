@@ -103,12 +103,13 @@ class SocialAdapter:
 
 @pytest.fixture()
 def env(violetdb, tmp_path, monkeypatch):
-    from ai import memes, persona_templates as pt, stickers
+    from ai import persona_templates as pt, stickers
     data_dir = tmp_path / "data"
     monkeypatch.setenv("VIOLET_DATA_DIR", str(data_dir))
     monkeypatch.setenv("VIOLET_MEDIA_DIR", str(data_dir / "media"))
     monkeypatch.setenv("CHAT_LLM_MODEL", "gemini-3-flash-preview")
     monkeypatch.setenv("VIOLET_LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     monkeypatch.setenv("VIOLET_SOCIAL_OBEY_OWNER", "1")
     monkeypatch.setenv("VIOLET_SOCIAL_PRIVATE", "all")
     monkeypatch.delenv("VIOLET_SOCIAL_MODEL", raising=False)
@@ -118,12 +119,10 @@ def env(violetdb, tmp_path, monkeypatch):
                   "mood_state", "life_events", "approvals"):
         violetdb.execute(f"DELETE FROM {table}")
     violetdb.execute("DELETE FROM channel_identities")
-    memes._INDEX.stamp = None
     stickers._synced.clear()
     stickers._syncing.clear()
     RecordingTimer.instances.clear()
     yield violetdb, data_dir
-    memes._INDEX.stamp = None
     stickers._synced.clear()
     stickers._syncing.clear()
     pt.set_channel("napcat", None)
@@ -328,13 +327,6 @@ def test_p1_20_private_image_dm_and_urgent_timer_protection(env):
     t_img = RecordingTimer.instances[-1].interval
     assert t_text <= 3.5 and t_img <= 3.5
 
-    before_mood = db.fetch_one("SELECT * FROM mood_state")
-    eng.receive(adapter, kind="private", peer_id="66603", sender_id="66603", sender_name="好友C",
-                text="滚开真讨厌气死我了",
-                images=[{"file": "img2.jpg", "sub_type": 0, "url": "https://example.com/2.jpg"}])
-    after_mood = db.fetch_one("SELECT * FROM mood_state")
-    assert after_mood != before_mood and after_mood is not None
-
     # (b) Casual group message MUST NOT cancel or delay pending 3s urgent @Violet timer
     SocialStore(db).conversation("napcat", "group", "888007", "活跃群", default_mode="auto")
     eng.receive(adapter, kind="group", peer_id="888007", sender_id="22222", sender_name="甲",
@@ -380,17 +372,17 @@ def test_p1_11_adopt_owner_messages_and_qzone_draft_scope_and_usage(env, monkeyp
     from ai.social import qzone
     from wx_ilink_py.qq_routes import register_qq_routes
 
-    pt.set_channel("napcat", "eve")
-    assert memory_scope.for_channel("napcat") == "eve"
+    pt.set_channel("napcat", "dafeiyu")
+    assert memory_scope.for_channel("napcat") == "dafeiyu"
     now = db.now()
 
-    with memory_scope.use("eve"):
+    with memory_scope.use("dafeiyu"):
         db.execute("INSERT INTO messages (role, direction, message_type, content, channel, peer_id, created_at) "
-                   "VALUES ('user', 'incoming', 'text', '非主人777在eve说的话', 'napcat', '777', ?)", (now,))
+                   "VALUES ('user', 'incoming', 'text', '非主人777在dafeiyu说的话', 'napcat', '777', ?)", (now,))
         db.execute("INSERT INTO messages (role, direction, message_type, content, channel, peer_id, created_at) "
-                   "VALUES ('assistant', 'outgoing', 'text', 'eve回复777', 'napcat', '777', ?)", (now,))
+                   "VALUES ('assistant', 'outgoing', 'text', 'dafeiyu回复777', 'napcat', '777', ?)", (now,))
         db.execute("INSERT INTO life_events (uid, event_type, content, occurred_at, status, source, created_at, updated_at) "
-                   "VALUES ('e1', 'daily', 'EVE_OWN_LIFE_EVENT', ?, 'happened', 'planner', ?, ?)", (now, now, now))
+                   "VALUES ('e1', 'daily', 'DAFEIYU_OWN_LIFE_EVENT', ?, 'happened', 'planner', ?, ?)", (now, now, now))
 
     with memory_scope.use(memory_scope.MAIN):
         db.execute("INSERT INTO life_events (uid, event_type, content, occurred_at, status, source, created_at, updated_at) "
@@ -403,11 +395,11 @@ def test_p1_11_adopt_owner_messages_and_qzone_draft_scope_and_usage(env, monkeyp
     with memory_scope.use(memory_scope.MAIN):
         ids.set_status(row_777["id"], "admin")
 
-    with memory_scope.use("eve"):
+    with memory_scope.use("dafeiyu"):
         remaining = db.fetch_all("SELECT content FROM messages WHERE channel = 'napcat' AND peer_id = '777'")
     moved = [r["content"] for r in db.fetch_all("SELECT content FROM social_messages ORDER BY id")]
     assert remaining == []
-    assert moved == ["非主人777在eve说的话", "eve回复777"]
+    assert moved == ["非主人777在dafeiyu说的话", "dafeiyu回复777"]
 
     captured: list[dict[str, Any]] = []
     usage_sources: list[str] = []
@@ -428,7 +420,7 @@ def test_p1_11_adopt_owner_messages_and_qzone_draft_scope_and_usage(env, monkeyp
         resp = client.post("/api/control/qzone/draft")
     assert resp.status_code == 200
     dump = json.dumps(captured[-1], ensure_ascii=False)
-    assert "EVE_OWN_LIFE_EVENT" in dump
+    assert "DAFEIYU_OWN_LIFE_EVENT" in dump
     assert "MAIN_PRIVATE_LIFE_EVENT" not in dump
     assert usage_sources == ["qzone"]
 
@@ -593,20 +585,30 @@ def test_p1_25_and_p2_4_moderation_bypasses_closed_and_sync_qq_retries(env, tmp_
     from ai.social.engine import SocialEngine
     from ai.social.store import SocialStore
 
-    # Bypass (a): duplicate sha256 from group/owner/qq must NOT resurrect enabled=0 / vulgar sticker
+    # Bypass (a): duplicate sha256 from group/owner/qq must NOT resurrect enabled=0 sticker,
+    # while explicit admin upload (`source="upload"`) ALWAYS takes precedence with admin_override=1.
     vulgar_bytes = PNG + b"vulgar_dup"
     row = stickers.add_bytes(db, vulgar_bytes, source="group")
-    stickers.update(db, row["id"], description="【不雅】画面：低俗内容", enabled_flag=False)
-    for src in ("group", "owner", "qq", "upload"):
+    stickers.update(db, row["id"], description="画面：低俗内容", auto_flag="nsfw", enabled_flag=False)
+    for src in ("group", "owner", "qq"):
         again = stickers.add_bytes(db, vulgar_bytes, source=src)
         assert again["id"] == row["id"] and again["enabled"] == 0
+    uploaded = stickers.add_bytes(db, vulgar_bytes, source="upload")
+    assert uploaded["id"] == row["id"] and uploaded["enabled"] == 1 and uploaded["admin_override"] == 1
 
-    # Bypass (b): find_stickers & sendable must exclude 【不雅】/【质量差】 even if enabled=1; save() enforces verdict
-    db.execute("UPDATE stickers SET enabled = 1 WHERE id = ?", (row["id"],))
+    # Bypass (b): under strict mode, un-overridden auto_flag='nsfw' is excluded from find_stickers & sendable
+    # even if enabled=1 in raw SQL, whereas admin_override=1 (via stickers.update enabled_flag=True) ALWAYS passes.
+    monkeypatch.setenv("VIOLET_STICKER_FILTER", "strict")
+    db.execute("UPDATE stickers SET enabled = 1, auto_flag = 'nsfw', admin_override = 0 WHERE id = ?", (row["id"],))
     found = json.loads(sticker_tools.find(db, {}))
-    assert not any("【不雅】" in s["description"] for s in found["stickers"])
+    assert not any(s["number"] == row["id"] for s in found["stickers"])
     assert stickers.sendable(db, row["id"])[0] is None
+    # Admin explicitly clicks 启用 -> admin_override=1 overrides strict mode
+    stickers.update(db, row["id"], enabled_flag=True)
+    assert stickers.sendable(db, row["id"])[0] is not None
+    assert any(s["number"] == row["id"] for s in json.loads(sticker_tools.find(db, {}))["stickers"])
 
+    # sticker_tools.save(): under strict mode rejects 判断：脏; under default quality mode allows it (no moral filter)
     media_dir = Path(os.environ["VIOLET_MEDIA_DIR"])
     media_dir.mkdir(parents=True, exist_ok=True)
     vulgar_in = PNG + b"vulgar_save_tool"
@@ -621,8 +623,23 @@ def test_p1_25_and_p2_4_moderation_bypasses_closed_and_sync_qq_retries(env, tmp_
     save_res = json.loads(sticker_tools.save(db, {}, {"image_number": int(cur.lastrowid)}))
     assert save_res["ok"] is False and save_res["error_code"] == "STICKER_REJECTED"
     assert stickers.get(db, save_res["number"])["enabled"] == 0
+    assert stickers.get(db, save_res["number"])["auto_flag"] == "nsfw"
 
-    # Bypass (c): SocialEngine._collect() on regular image MUST run STICKER_PROMPT moderation (not reuse PICTURE_PROMPT)
+    # Under default quality mode, a fresh owner sticker with 判断：脏 is accepted cleanly
+    monkeypatch.delenv("VIOLET_STICKER_FILTER", raising=False)
+    edgy_in = PNG + b"edgy_save_tool"
+    (media_dir / "edgy_in.png").write_bytes(edgy_in)
+    cur2 = db.execute(
+        "INSERT INTO media_assets (asset_uid, direction, media_kind, sha256, storage_path, mime_type, file_size, status, created_at, updated_at) "
+        "VALUES ('au_p4_q', 'inbound', 'image', ?, 'edgy_in.png', 'image/png', ?, 'ready', ?, ?)",
+        (hashlib.sha256(edgy_in).hexdigest(), len(edgy_in), db.now(), db.now()),
+    )
+    save_q = json.loads(sticker_tools.save(db, {}, {"image_number": int(cur2.lastrowid)}))
+    assert save_q["ok"] is True and stickers.get(db, save_q["number"])["enabled"] == 1
+
+    # Bypass (c): SocialEngine._collect() on regular image MUST run STICKER_PROMPT (not reuse PICTURE_PROMPT);
+    # under strict mode, 判断：脏 is NOT collected.
+    monkeypatch.setenv("VIOLET_STICKER_FILTER", "strict")
     img_path = tmp_path / "vulgar_photo.png"
     img_path.write_bytes(PNG + b"vulgar_photo_collect")
     adapter = SocialAdapter(owners={"11111"})
@@ -649,7 +666,8 @@ def test_p1_25_and_p2_4_moderation_bypasses_closed_and_sync_qq_retries(env, tmp_
     before_count = len(stickers.listing(db))
     eng.decide(conv["id"])
     assert "PICTURE" in prompts_seen and "STICKER" in prompts_seen
-    assert len(stickers.listing(db)) == before_count  # vulgar regular image NOT collected!
+    assert len(stickers.listing(db)) == before_count  # vulgar regular image NOT collected in strict mode!
+    monkeypatch.delenv("VIOLET_STICKER_FILTER", raising=False)
 
     # P2-4: sync_qq() retries immediately after transient failure instead of suppressing for 6h
     now_t = [1000.0]
@@ -662,68 +680,3 @@ def test_p1_25_and_p2_4_moderation_bypasses_closed_and_sync_qq_retries(env, tmp_
     now_t[0] += 10.0
     assert stickers.sync_qq(db, working, clock=lambda: now_t[0]) is not None
     assert ok_calls["n"] == 1
-
-
-# ---------------------------------------------------------------------------
-# 6. P1-15 & P2: memes corrupt SQLite cleanup, padded title strip, LIKE, # URI
-# ---------------------------------------------------------------------------
-
-def test_p1_15_and_p2_memes_corrupt_upload_strip_like_and_hash_uri(env, tmp_path):
-    db, _ = env
-    from ai import memes
-    from wx_ilink_py.meme_routes import register_meme_routes
-
-    # Padded title stripped on insert + detail_at set + idempotent re-import (no IntegrityError)
-    src_db = tmp_path / "src_memes.db"
-    c = sqlite3.connect(src_db)
-    try:
-        c.execute("CREATE TABLE memes (title TEXT, slug TEXT, tags TEXT, summary TEXT, aliases TEXT, usage TEXT, origin TEXT, other TEXT)")
-        c.execute("INSERT INTO memes VALUES (' 绝绝子 ', 'juejuezi', '流行', '太绝了', '绝子', '夸东西很绝时用', '网络', '')")
-        c.execute("INSERT INTO memes VALUES ('蚌埠住了', 'bengbuzhule', '情绪', '绷不住了', '绷不住', '忍不住笑或破防', '谐音', '')")
-        c.execute("INSERT INTO memes VALUES ('栓Q', 'shuanq', '流行', 'thank you', '', '表达无语的感谢', '英文', '')")
-        c.commit()
-    finally:
-        c.close()
-
-    r1 = memes.import_file(src_db)
-    assert r1["added"] == 3 and r1["count"] == 3
-    wconn = sqlite3.connect(memes.wiki_path())
-    try:
-        wconn.row_factory = sqlite3.Row
-        row = dict(wconn.execute("SELECT title, detail_at FROM memes WHERE slug = 'juejuezi'").fetchone())
-    finally:
-        wconn.close()
-    assert row["title"] == "绝绝子" and row["detail_at"]
-
-    r2 = memes.import_file(src_db)
-    assert r2["added"] == 0 and r2["count"] == 3
-
-    # LIKE wildcard escaping (% and _)
-    assert memes.lookup(db, "%", limit=5) == []
-    assert memes.lookup(db, "_", limit=5) == []
-    assert memes.lookup(db, "绝绝")[0]["title"] == "绝绝子"
-
-    # '#' in SQLite path must work AND never create rogue file
-    hash_dir = tmp_path / "dir#with_hash"
-    hash_dir.mkdir()
-    hash_db = hash_dir / "memes.db"
-    shutil.copyfile(src_db, hash_db)
-    r3 = memes.import_file(hash_db)
-    assert r3["count"] == 3
-    assert not (tmp_path / "dir").exists()
-
-    # Corrupt SQLite upload closes handle cleanly (no Windows WinError 32 HTTP 500)
-    corrupt_payload = b"SQLite format 3\x00" + b"\xff" * 4096
-    with tempfile.TemporaryDirectory() as td:
-        bad_p = Path(td) / "bad.db"
-        bad_p.write_bytes(corrupt_payload)
-        with pytest.raises(ValueError):
-            memes.import_file(bad_p)
-
-    app = Flask(__name__)
-    app.config["TESTING"] = False
-    register_meme_routes(app, db)
-    client = app.test_client()
-    resp_corrupt = client.post("/api/control/memes/import", data=corrupt_payload)
-    assert resp_corrupt.status_code == 400
-    assert client.get("/api/control/memes/lookup?q=%25").get_json()["data"]["found"] == []

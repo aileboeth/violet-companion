@@ -160,6 +160,7 @@ class StickerAdapter:
 
 
 def test_group_looks_at_new_stickers_once_keeps_one_and_sends_hers(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai import stickers
     from ai.social.store import SocialStore
     store = SocialStore(db)

@@ -16,10 +16,10 @@ def test_over_the_limit_lines_join_the_last_one_and_media_do_not_count(monkeypat
     out = normalize_chat_output("早呀\n今天降温了\n记得穿外套\n别感冒")
     assert [m["content"] for m in out["messages"]] == ["早呀", "今天降温了\n记得穿外套\n别感冒"]
     mixed = [{"type": "text", "content": "看"}, {"type": "image", "asset_id": 3, "content": None},
-             {"type": "voice", "content": "好看吗"}, {"type": "sticker", "sticker_id": 1, "content": None},
+             {"type": "text", "content": "好看吗"}, {"type": "sticker", "sticker_id": 1, "content": None},
              {"type": "text", "content": "嘿嘿"}]
     capped = cap_messages(mixed, 2)
-    assert [m["type"] for m in capped] == ["text", "image", "voice", "sticker"]
+    assert [m["type"] for m in capped] == ["text", "image", "text", "sticker"]
     assert capped[2]["content"] == "好看吗\n嘿嘿"                                    # nothing she said is lost
     assert cap_messages(mixed, 0) == mixed
 

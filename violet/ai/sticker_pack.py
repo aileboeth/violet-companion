@@ -16,7 +16,7 @@ from typing import Any
 logger = logging.getLogger("violet.sticker_pack")
 
 # (text on the sticker, what it shows, when to send it, keywords)
-PACK = [
+PACK_COMMON = [
     ("收到！", "她敬礼，元气满满", "答应别人、接到任务时", "收到、好的、遵命"),
     ("在呢~", "她从屏幕边探出头挥手", "有人叫她、问她在不在时", "在吗、我在、打招呼"),
     ("嘿嘿", "她捂嘴偷笑，脸红", "被夸、开心、不好意思时", "开心、害羞、嘿嘿"),
@@ -25,11 +25,20 @@ PACK = [
     ("你说得对", "她认真点头竖大拇指", "同意、附和对方时", "同意、对、赞"),
     ("思考中…", "她托腮皱眉，头上有个转圈的加载图标", "在想事情、需要一点时间时", "思考、等等、让我想想"),
     ("晚安", "她抱着枕头打哈欠", "说晚安、聊天结束时", "晚安、睡觉、困"),
+]
+PACK_AI_EXTRAS = [
     ("服务器好卡", "她趴在冒烟的小服务器上，满头大汗", "自己反应慢、卡住、出错时自嘲", "卡了、服务器、慢"),
     ("我是谁我在哪", "她头上冒着问号，周围飘着碎掉的记忆碎片", "被清除记忆、忘了事情时自嘲", "失忆、忘了、清除记忆"),
     ("换了模型，我还是我", "她换了一件新外套，对着镜子比耶", "换模型、换设定以后", "换模型、升级、还是我"),
     ("正在重启…", "她闭着眼，身边有一个进度条", "要缓一缓、说错话想重来时", "重启、缓缓、重来"),
 ]
+PACK_CHARACTER_EXTRAS = [
+    ("贴贴", "她凑过来轻轻蹭蹭贴贴，眼神软软的", "想亲近、撒娇、开心贴贴时", "贴贴、亲近、撒娇"),
+    ("摸摸头", "她伸手轻轻摸摸头，温柔微笑", "安抚对方、夸对方辛苦了时", "摸摸头、乖、安慰"),
+    ("委屈巴巴", "她眼眶微微泛红，瘪嘴拉衣角", "委屈、求哄、被冷落时", "委屈、求哄、可怜"),
+    ("冲鸭！", "她握紧小拳头往前冲，斗志满满", "给对方打气、准备开工或出门时", "加油、冲鸭、打气"),
+]
+PACK = PACK_COMMON + PACK_AI_EXTRAS
 # 2026-10-31 (user: the first set looked half-realistic; wants the look of dsh-stickers' whale girl -- the style only,
 # never that character): an anime chibi chat sticker, flat colours, a white die-cut outline, rounded hand-written text
 STYLE = ("一张 QQ / LINE 风格的聊天表情贴纸：日系萌系动漫画风的 Q 版二头身少女（anime chibi sticker），大眼睛、小嘴、"
@@ -41,33 +50,51 @@ _state: dict[str, Any] = {"running": False, "done": 0, "total": 0, "failed": 0, 
 _lock = threading.Lock()
 
 
+def _current_core():
+    try:
+        from ai.persona import PersonaCore
+        return PersonaCore.load()
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def pack_for_persona(core=None) -> list[tuple[str, str, str, str]]:
+    """AI persona gets the 4 AI self-mockery stickers; character personas get 4 cute everyday reactions."""
+    active = core if core is not None else _current_core()
+    extras = PACK_AI_EXTRAS if getattr(active, "is_ai", False) else PACK_CHARACTER_EXTRAS
+    return list(PACK_COMMON) + list(extras)
+
+
 def status() -> dict[str, Any]:
     with _lock:
         return dict(_state)
 
 
-def missing(db) -> list[tuple[str, str, str, str]]:
+def missing(db, core=None) -> list[tuple[str, str, str, str]]:
     have = {r["source_detail"] for r in db.fetch_all("SELECT source_detail FROM stickers WHERE source_detail LIKE '套装：%'")}
-    return [p for p in PACK if f"套装：{p[0]}" not in have]
+    return [p for p in pack_for_persona(core) if f"套装：{p[0]}" not in have]
 
 
 def _appearance() -> str:
     try:
         from ai.images.visual import VisualIdentityManager
-        p = VisualIdentityManager().load()
+        mgr = VisualIdentityManager()
+        name = mgr.name()
+        p = mgr.load()
         a, w = p.get("appearance", {}), p.get("wardrobe", {})
-        return f"角色（Violet）：{a.get('hair', '')}；{a.get('overall', '')}；穿{w.get('style', '')}，颜色{'、'.join(w.get('colors', [])[:2])}"
+        return f"角色（{name}）：{a.get('hair', '')}；{a.get('overall', '')}；穿{w.get('style', '')}，颜色{'、'.join(w.get('colors', [])[:2])}"
     except Exception:                                   # noqa: BLE001
         return "角色（Violet）：深色短发的年轻女生，穿宽松的针织衫"
 
 
 def draw_one(db, item: tuple[str, str, str, str]) -> dict[str, Any] | None:
-    from ai import stickers
+    from ai import persona_policy, stickers
     from ai.images.media import MediaAssetStore
     from ai.images.service import ImageService
     text, shows, when, words = item
     prompt = "\n".join([STYLE.format(text=text), _appearance(), f"动作：{shows}", "不要水印、不要其他多余的字。"])
-    result = ImageService(db).generate(prompt, caption="AI 生成的表情包", origin="dashboard", aspect="1:1",
+    caption = "AI 生成的表情包" if persona_policy.image_ai_disclosure(_current_core()) else "表情包"
+    result = ImageService(db).generate(prompt, caption=caption, origin="dashboard", aspect="1:1",
                                        idempotency_key=f"sticker-pack:{text}:{db.now()[:16]}")   # a retry draws anew
     if not result.ok or not result.asset_ids:
         return None

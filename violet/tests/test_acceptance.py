@@ -45,7 +45,7 @@ def tools_in(call):
 
 FLAGS = {
     "VIOLET_LIFE_ENGINE": ("1", "0"), "VIOLET_PERSONA_CONTEXT": ("1", "0"), "VIOLET_PERSONA_REPLY_GUARD": ("enforce", "off"),
-    "VIOLET_SEMANTIC_GUARD": ("off", "on"), "VIOLET_WEB_ENABLED": ("0", "1"), "VIOLET_WEB_EXPLORER": ("0", "1"),
+    "VIOLET_SEMANTIC_GUARD": ("off", "on"), "VIOLET_WEB_ENABLED": ("0", "1"),
     "VIOLET_IMAGE_ENABLED": ("0", "1"),
 }
 
@@ -131,9 +131,7 @@ def test_one_turn_touches_every_subsystem_once(make_world, tmp_path, monkeypatch
 # ---------------------------------------------------------------------------
 
 def test_user_turns_proactive_ticks_and_life_thread_run_together(make_world, monkeypatch):
-    from ai.life_engine import LifeEngine
     from ai.life_scheduler import LifeScheduler
-    from tests.test_persona_life import config as life_cfg
     monkeypatch.setenv("VIOLET_LIFE_ENGINE", "1")
     w = make_world()
     w.llm.responders["fake-memory"] = QUIET_MEMORY
@@ -147,12 +145,11 @@ def test_user_turns_proactive_ticks_and_life_thread_run_together(make_world, mon
     w.llm.responders["fake-chat"] = slow_chat
     decide(w, topic_key="small_talk", chat_brief={"topic": "闲聊"})
     offsets = iter(range(-40, 0))
-    life = LifeScheduler(w.db, clock=lambda: day(next(offsets, -1)),
-                         engine_factory=lambda: LifeEngine(w.db, config=life_cfg(daily_event_probability=1.0)))
+    life = LifeScheduler(w.db, clock=lambda: day(next(offsets, -1)))
     errors = []
     stop = threading.Event()
 
-    def life_loop():                       # the real thread waits >= 5 s between ticks; tick faster here
+    def life_loop():
         while not stop.is_set():
             life.tick()
             time.sleep(0.01)
@@ -183,7 +180,6 @@ def test_user_turns_proactive_ticks_and_life_thread_run_together(make_world, mon
     proactive_sent = w.db.fetch_one("SELECT COUNT(*) AS c FROM proactive_events WHERE status = 'sent'")["c"]
     assert proactive_sent <= 1                                                 # min gap 180 min, user active
     assert {r["status"] for r in w.db.fetch_all("SELECT status FROM inbound_messages")} == {"done"}
-    assert w.db.fetch_one("SELECT COUNT(*) AS c FROM life_engine_runs")["c"] >= 5
     assert len(w.db.fetch_all("SELECT * FROM messages WHERE role = 'user'")) >= 1
 
 

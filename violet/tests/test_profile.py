@@ -56,11 +56,21 @@ def test_sensitive_information_is_not_persisted_by_default(profile, violetdb):
 
 
 def test_sensitive_storage_can_be_opted_in(profile, monkeypatch):
+    # Everyday health care is now normal and persisted by default
+    everyday = profile.facts.remember("other", "对花粉过敏，看病常去社区医院", evidence="我对花粉过敏",
+                                      user_message="我对花粉过敏")
+    assert everyday["action"] == "created" and everyday["fact"]["sensitivity"] == "normal"
+    assert any("花粉过敏" in f["value"] for f in profile.facts.active_facts())
+
+    # True PII (e.g. mainland mobile / ID card) requires VIOLET_PROFILE_STORE_SENSITIVE=1 to store & surface in context
     monkeypatch.setenv("VIOLET_PROFILE_STORE_SENSITIVE", "1")
-    fact = profile.facts.remember("other", "对花粉过敏，看病常去社区医院", evidence="我对花粉过敏",
-                                  user_message="我对花粉过敏")
+    fact = profile.facts.remember("other", "手机号13812345678", evidence="我的手机号是13812345678",
+                                  user_message="我的手机号是13812345678")
     assert fact["fact"]["sensitivity"] == "sensitive"
-    assert profile.facts.active_facts() == []          # stored, but still never put into context
+    assert any("13812345678" in f["value"] for f in profile.facts.active_facts(for_context=True))
+    # Once opted back out, previously stored non-dashboard sensitive facts are hidden from context again
+    monkeypatch.setenv("VIOLET_PROFILE_STORE_SENSITIVE", "0")
+    assert not any("13812345678" in f["value"] for f in profile.facts.active_facts(for_context=True))
 
 
 # --- facts: conflicts ---------------------------------------------------------------------
@@ -197,10 +207,7 @@ def test_situation_requires_users_words(profile):
 
 # --- preferences -------------------------------------------------------------------------------
 
-def test_explicit_preference_requires_words_and_beats_implicit(profile):
-    for _ in range(5):
-        profile.preferences.observe("follow_up_questions", "less", "engagement")
-    assert profile.preferences.effective()["follow_up_questions"]["origin"] == "implicit"
+def test_explicit_preference_requires_words(profile):
     assert profile.preferences.set_explicit("follow_up_questions", "ok", evidence="你多问问我没关系",
                                             user_message="今天好累")["action"] == "rejected"
     profile.preferences.set_explicit("follow_up_questions", "ok", evidence="你多问问我没关系",
@@ -209,76 +216,10 @@ def test_explicit_preference_requires_words_and_beats_implicit(profile):
     assert (pref["value"], pref["origin"]) == ("ok", "explicit")
 
 
-def test_implicit_preference_needs_several_consistent_observations(profile):
-    profile.preferences.observe("proactive_chat", "less", "engagement")
-    assert "proactive_chat" not in profile.preferences.effective()           # one brief reply is not a trait
-    for _ in range(3):
-        profile.preferences.observe("proactive_chat", "less", "engagement")
-    pref = profile.preferences.effective()["proactive_chat"]
-    assert (pref["value"], pref["origin"]) == ("less", "implicit") and pref["confidence"] <= 0.6
-
-
-def test_implicit_preference_recovers_when_behaviour_changes(profile):
-    for _ in range(4):
-        profile.preferences.observe("proactive_chat", "less", "engagement")
-    for _ in range(6):
-        profile.preferences.observe("proactive_chat", "welcome", "engagement")
-    pref = profile.preferences.effective().get("proactive_chat")
-    assert pref is None or pref["value"] != "less"
-
-
-def test_old_observations_fall_out_of_the_window(profile, violetdb):
-    for _ in range(5):
-        profile.preferences.observe("proactive_chat", "less", "engagement")
-    violetdb.execute("UPDATE preference_observations SET observed_at = ?", ((now(violetdb) - timedelta(days=30)).isoformat(),))
-    profile.preferences.observe("proactive_chat", "welcome", "engagement")
-    assert profile.preferences.effective().get("proactive_chat") is None
-
-
 def test_avoid_topics_are_multi_valued(profile):
     for topic, ev in (("前任", "别再提我前任了"), ("体重", "也别聊体重")):
         profile.preferences.set_explicit("avoid_topic", topic, evidence=ev, user_message=ev)
     assert [a["value"] for a in profile.preferences.effective()["avoid_topic"]] == ["前任", "体重"]
-
-
-# --- onboarding -------------------------------------------------------------------------------------
-
-@pytest.fixture()
-def planner(profile, violetdb):
-    from ai.onboarding import OnboardingPlanner
-    return OnboardingPlanner(violetdb, profile.facts)
-
-
-def test_one_question_at_most_and_not_again_soon(planner, violetdb):
-    first = planner.hint("早呀")
-    assert first["key"] == "address_name"
-    assert planner.hint("嗯嗯") is None                                # rate limit: hours and turns
-
-
-@pytest.mark.parametrize("message,route", [
-    ("今天被导师骂了，好难过", None),
-    ("明天考试我还一点都没复习，你说我该先看哪一章？", None),
-    ("你觉得这个好吗", None),
-    ("帮我点个外卖", "task"),
-])
-def test_no_question_while_the_user_has_something_important(planner, message, route):
-    assert planner.hint(message, route=route) is None
-
-
-def test_known_and_declined_keys_are_never_asked(planner, profile, violetdb):
-    profile.facts.remember("address_name", "小满", evidence="叫我小满", user_message="叫我小满")
-    offer = planner.hint("早上好")
-    assert offer["key"] == "identity.status"
-    assert planner.note_user_turn("这个就不说了吧") == "identity.status"
-    violetdb.execute("UPDATE profile_questions SET created_at = ?", ((now(violetdb) - timedelta(days=30)).isoformat(),))
-    for i in range(8):
-        violetdb.add_user_message("text", f"随便聊{i}")
-    assert planner.hint("嗯")["key"] == "residence.usual"
-
-
-def test_onboarding_can_be_switched_off(planner, monkeypatch):
-    monkeypatch.setenv("VIOLET_ONBOARDING", "0")
-    assert planner.hint("早") is None
 
 
 # --- time zone ----------------------------------------------------------------------------------

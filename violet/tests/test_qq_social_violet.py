@@ -77,7 +77,40 @@ def say(monkeypatch, decision, seen=None):
 
 # ------------------------------------------------------------------------------------------------ store / engine
 
-def test_off_groups_store_nothing_and_new_groups_start_off(db):
+def test_social_master_switch_defaults_to_personal_mode(db, monkeypatch):
+    from ai.channels.snowluma import SnowLumaChannel
+    from ai.social.engine import private_policy, social_enabled, social_settings
+    from ai.social.store import SocialStore
+    monkeypatch.delenv("VIOLET_SOCIAL_ENABLED", raising=False)
+    monkeypatch.delenv("VIOLET_SOCIAL_PRIVATE", raising=False)
+    assert social_enabled() is False
+    assert private_policy() == "off"
+    assert social_settings()["enabled"] is False
+    store = SocialStore(db)
+    conv = store.conversation("napcat", "group", "205", "测试群", default_mode="auto")
+    a = FakeAdapter(owners={"9"})
+    e = engine(db, a)
+    assert e.receive(a, kind="group", peer_id="205", sender_id="1", sender_name="小周", text="在吗", mentioned=True) is None
+    assert e.receive(a, kind="private", peer_id="7", sender_id="7", sender_name="路人", text="你好") is None
+    assert e.decide(conv["id"]) is None
+    assert e.initiative_tick(rand=lambda: 0.0) == []
+    # SnowLuma still routes the owner's 1-on-1 private chat normally while ignoring group & stranger events
+    ws = FakeWS([])
+    ch = SnowLumaChannel("napcat", {"ws_url": "ws://127.0.0.1:3001"}, {"ws_token": "t"}, ws_factory=lambda *a, **k: ws)
+    got, social = [], []
+    ch.runtime = SimpleNamespace(identities=SimpleNamespace(bound_peers=lambda c: ["9"]))
+    ch._sink = lambda m: got.append(m) or True
+    monkeypatch.setattr(ch, "_social", lambda: SimpleNamespace(receive=lambda adapter, **kw: social.append(kw)))
+    ch.prepare()
+    base = {"post_type": "message", "self_id": 2860001234, "message_id": 8}
+    ch.handle_event({**base, "message_type": "private", "user_id": 9, "message": [{"type": "text", "data": {"text": "在吗"}}]})
+    ch.handle_event({**base, "message_type": "private", "user_id": 7, "message": [{"type": "text", "data": {"text": "你好"}}]})
+    ch.handle_event({**base, "message_type": "group", "group_id": 614, "user_id": 7, "message": [{"type": "text", "data": {"text": "hi"}}]})
+    assert [m.peer_id for m in got] == ["9"] and social == []
+
+
+def test_off_groups_store_nothing_and_new_groups_start_off(db, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.social.store import SocialStore
     a = FakeAdapter()
     e = engine(db, a)
@@ -87,6 +120,7 @@ def test_off_groups_store_nothing_and_new_groups_start_off(db):
 
 
 def test_auto_group_decides_says_and_moves_the_watermark(db, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.social.store import SocialStore
     store = SocialStore(db)
     conv = store.conversation("napcat", "group", "200", "MC 群", default_mode="auto")
@@ -112,6 +146,7 @@ def test_auto_group_decides_says_and_moves_the_watermark(db, monkeypatch):
 
 
 def test_mention_mode_only_answers_when_she_is_meant(db, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.social.store import SocialStore
     store = SocialStore(db)
     conv = store.conversation("napcat", "group", "300", default_mode="mention")
@@ -130,6 +165,7 @@ def test_mention_mode_only_answers_when_she_is_meant(db, monkeypatch):
 
 
 def test_daily_limits_and_wait(db, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.social.store import SocialStore
     store = SocialStore(db)
     conv = store.conversation("napcat", "group", "400", default_mode="auto")
@@ -151,16 +187,20 @@ def test_daily_limits_and_wait(db, monkeypatch):
 def test_private_chats_follow_the_setting(db, monkeypatch):
     from ai.social.engine import private_policy
     from ai.social.store import SocialStore
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     monkeypatch.delenv("VIOLET_SOCIAL_PRIVATE", raising=False)
-    assert private_policy() == "all"                                   # the user's choice: everyone may write
+    assert private_policy() == "off"                                   # personal-first default: ignore strangers
     a = FakeAdapter()
     e = engine(db, a)
+    assert e.receive(a, kind="private", peer_id="7", sender_id="7", sender_name="路人", text="你好") is None
     monkeypatch.setenv("VIOLET_SOCIAL_PRIVATE", "known")
     assert e.receive(a, kind="private", peer_id="7", sender_id="7", sender_name="路人", text="你好") is None
     g = SocialStore(db).conversation("napcat", "group", "500", default_mode="auto")
     e.receive(a, kind="group", peer_id="500", sender_id="7", sender_name="路人", text="群里说话")
     assert e.receive(a, kind="private", peer_id="7", sender_id="7", sender_name="路人", text="你好") is not None
     assert NoTimer.made[-1].delay <= 3
+    monkeypatch.setenv("VIOLET_SOCIAL_PRIVATE", "all")
+    assert e.receive(a, kind="private", peer_id="8", sender_id="8", sender_name="新路人", text="在吗") is not None
     monkeypatch.setenv("VIOLET_SOCIAL_PRIVATE", "off")
     assert e.receive(a, kind="private", peer_id="7", sender_id="7", sender_name="路人", text="在吗") is None
     assert g["kind"] == "group"
@@ -249,6 +289,7 @@ class FakeWS:
 
 
 def test_qq_routes_owner_to_the_chat_and_groups_to_the_social_engine(monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.channels.snowluma import SnowLumaChannel
     ws = FakeWS([])
     ch = SnowLumaChannel("napcat", {"ws_url": "ws://127.0.0.1:3001"}, {"ws_token": "t"}, ws_factory=lambda *a, **k: ws)
@@ -639,7 +680,8 @@ def test_persona_templates_switch_keep_and_clear(db, tmp_path, monkeypatch):
     assert out["template"] == "custom" and pt.current()["template"] == "custom"
     assert "阿紫" in core.render() and "嘴硬心软" in core.render()
     assert [i["key"] for i in core.data["long_term_interests"]] == ["custom1", "reading"]     # 小说 drives her life
-    assert core.forbidden_backstory()                                                      # the fixed safety part
+    # Custom personas do not inherit violet.json's forbidden_backstory / living_constraints
+    assert core.forbidden_backstory() == () and core.data["living_constraints"] == []
     with pytest.raises(ValueError):
         pt.custom(db, {"name": "", "personality": "x"}, "keep")
     with pytest.raises(ValueError):

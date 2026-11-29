@@ -509,7 +509,7 @@ def test_visual_identity_and_references_by_capability(violetdb, monkeypatch, tmp
     ref = svc.media.store_bytes(PNG, direction="reference", media_kind="reference", ai_generated=True, retention_days=0)
     vim = VisualIdentityManager(violetdb)
     updated = vim.update({"reference_images": [ref["id"]]}, note="加参考图")
-    assert updated["version"] == "1.1.0" and updated["history"][-1]["note"] == "加参考图"
+    assert updated["version"] == "2.1.0" and updated["history"][-1]["note"] == "加参考图"
     with pytest.raises(ValueError):
         vim.update({"identity": "真人"})
     scene = scene_for_eve(violetdb)
@@ -522,37 +522,37 @@ def test_visual_identity_and_references_by_capability(violetdb, monkeypatch, tmp
     assert service(violetdb, only(config(), "chatimg/chat-img")).violet_picture(scene).ok
     parts = json.loads(seen[-1].content)["messages"][0]["content"]
     assert len([p for p in parts if p["type"] == "image_url"]) == 1        # verified reference passed along
-    assert violetdb.fetch_one("SELECT version FROM visual_profile_versions")["version"] == "1.1.0"
+    assert violetdb.fetch_one("SELECT version FROM visual_profile_versions")["version"] == "2.1.0"
 
 
-def test_life_scenes_follow_the_recorded_life(violetdb):
+def test_life_scenes_follow_the_recorded_life(violetdb, monkeypatch):
     from ai.images.visual import SceneError, caption_for, scene_for_eve
     from ai.life_store import LifeStore
-    from tests.test_persona_life import happened, new_thread
+    from tests.test_persona_life import happened
     store = LifeStore(violetdb)
     assert scene_for_eve(violetdb)["hypothetical"] is True                    # nothing recorded
-    thread = new_thread(store, days_ago=5)
+    event = happened(store, "又往后读了几章《边城》", hours_ago=2)
     current = scene_for_eve(violetdb)
-    assert current["kind"] == "current_thread" and "进行中，还没有完成" in current["description"]
-    event = happened(store, "又往后读了几章《边城》", hours_ago=2, thread=thread)
-    current = scene_for_eve(violetdb)
-    assert current["life_event_id"] == event and not current["hypothetical"] and caption_for(current) == "AI 生成的图片"
-    plan = store.create_plan(thread, "这周想把《边城》读完", violetdb.now())
+    assert current["life_event_id"] == event and not current["hypothetical"] and caption_for(current) == "照片"
     with pytest.raises(SceneError):
         scene_for_eve(violetdb, "life_event", life_event_id=99999)
-    retracted = happened(store, "去了一家旧书店", hours_ago=30, thread=thread, uid="r1")
+    retracted = happened(store, "去了一家旧书店", hours_ago=30, uid="r1")
     store.retract_event(retracted, "没发生过")
     future = happened(store, "听了一场音乐会", hours_ago=-5, uid="f1")             # recorded for the future
     for bad in (retracted, future):
         with pytest.raises(SceneError):
             scene_for_eve(violetdb, "life_event", life_event_id=bad)
     imagined = scene_for_eve(violetdb, "hypothetical", imagined="在海边读完《边城》")
-    assert imagined["hypothetical"] and caption_for(imagined) == "AI 生成的图片（想象的画面）"
+    assert imagined["hypothetical"] and caption_for(imagined) == "照片（想象的画面）"
+    # Explicit transparent policy still produces AI-disclosed captions
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    assert caption_for(current) == "AI 生成的图片"
+    assert caption_for(imagined) == "AI 生成的图片（想象的画面）"
+    monkeypatch.delenv("VIOLET_IDENTITY_POLICY", raising=False)
     svc = service(violetdb, only(config(), "mockA/img-1"))
     pic = svc.violet_picture(scene_for_eve(violetdb, "life_event", life_event_id=event))
     asset = svc.media.get(pic.asset_ids[0])
     assert asset["life_event_id"] == event and asset["ai_generated"] == 1 and asset["scene_kind"] == "life_event"
-    assert plan and not store.plan(plan)["status"] == "completed"           # drawing never changes the life database
 
 
 def test_capability_verification_marks_only_what_passed(violetdb):

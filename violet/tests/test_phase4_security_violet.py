@@ -124,8 +124,8 @@ def test_p0_progress_write_and_env_progress_block_dir_symlink_escape(tmp_path, m
     assert (outside / "task-request").exists()
 
 
-def test_p0_all_four_helper_exports_block_dir_symlink_and_use_oexcl(tmp_path):
-    from tools import violet_relay, violet_searxng, violet_snowluma, violet_voice
+def test_p0_all_three_helper_exports_block_dir_symlink_and_use_oexcl(tmp_path):
+    from tools import violet_relay, violet_searxng, violet_snowluma
 
     outside = tmp_path / "outside_root"
     outside.mkdir()
@@ -134,12 +134,7 @@ def test_p0_all_four_helper_exports_block_dir_symlink_and_use_oexcl(tmp_path):
     _make_dir_link(root / "data" / "control", outside)
     layout = SimpleNamespace(root=root, data=root / "data")
 
-    # 1. violet_voice._export
-    with pytest.raises(OSError):
-        violet_voice._export(layout, {"voice": {"port": 18099, "model": "cosy"}, "user": None})
-    assert not (outside / "voice.json").exists()
-
-    # 2. violet_relay.export
+    # 1. violet_relay.export
     r_unit = tmp_path / "relay.service"
     r_data = tmp_path / "relay_data"
     r_data.mkdir()
@@ -150,7 +145,7 @@ def test_p0_all_four_helper_exports_block_dir_symlink_and_use_oexcl(tmp_path):
         violet_relay.export(layout, {"user": "violet", "public_ip": "1.2.3.4"}, unit_path=r_unit)
     assert not (outside / "mcp-relay.json").exists()
 
-    # 3. violet_searxng._export & read_request
+    # 2. violet_searxng._export & read_request
     with pytest.raises(OSError):
         violet_searxng._export(layout, {"searxng": {"port": 18089, "installed_at": 1}, "user": None},
                                {"results": 1, "note": "ok"})
@@ -160,7 +155,7 @@ def test_p0_all_four_helper_exports_block_dir_symlink_and_use_oexcl(tmp_path):
         violet_searxng.read_request(layout.data)
     assert (outside / "searxng-request.json").exists()
 
-    # 4. violet_snowluma.export
+    # 3. violet_snowluma.export
     with pytest.raises(OSError):
         violet_snowluma.export(layout, {"snowluma": {"ws_port": 3001, "ws_token": "tok", "vnc_port": 5900,
                                                      "vnc_password": "pass"}, "user": None})
@@ -178,37 +173,29 @@ def test_p0_all_four_helper_exports_block_dir_symlink_and_use_oexcl(tmp_path):
 
     with patch("os.open", side_effect=spy_open):
         violet_relay.export(clean_layout, {"user": "violet", "public_ip": "1.2.3.4"}, unit_path=r_unit)
-        violet_voice._export(clean_layout, {"voice": {"port": 18099, "model": "cosy"}, "user": None})
         violet_searxng._export(clean_layout, {"searxng": {"port": 18089, "installed_at": 1}, "user": None},
                                {"results": 1, "note": "ok"})
         violet_snowluma.export(clean_layout, {"snowluma": {"ws_port": 3001, "ws_token": "tok", "vnc_port": 5900,
                                                            "vnc_password": "pass"}, "user": None})
     write_opens = [f for _, f in opened_flags if (f & os.O_WRONLY) or (f & os.O_CREAT)]
-    assert len(write_opens) >= 4
+    assert len(write_opens) >= 3
     assert all((f & os.O_EXCL) != 0 for f in write_opens)
     relay_src = (REPO_ROOT / "tools" / "violet_relay.py").read_text(encoding="utf-8")
     assert "shutil.chown" not in relay_src
 
 
 def test_p0_file_symlinks_never_overwrite_victim_if_supported(tmp_path):
-    from tools import violet_relay, violet_voice
+    from tools import violet_relay
 
     victim = tmp_path / "victim.txt"
     victim.write_text("DO_NOT_TOUCH", encoding="utf-8")
     root = tmp_path / "vroot"
     ctrl = root / "data" / "control"
     ctrl.mkdir(parents=True)
-    if not _try_file_symlink(ctrl / "voice.json", victim):
+    if not _try_file_symlink(ctrl / "mcp-relay.json.tmp", victim):
         pytest.skip("file symlinks require privilege on this OS")
 
     layout = SimpleNamespace(root=root, data=root / "data")
-    violet_voice._export(layout, {"voice": {"port": 18099, "model": "cosy"}, "user": None})
-    assert victim.read_text(encoding="utf-8") == "DO_NOT_TOUCH"
-    assert not (ctrl / "voice.json").is_symlink()
-
-    victim2 = tmp_path / "victim2.txt"
-    victim2.write_text("DO_NOT_TOUCH_2", encoding="utf-8")
-    os.symlink(victim2, ctrl / "mcp-relay.json.tmp")
     r_unit = tmp_path / "relay.service"
     r_data = tmp_path / "relay_data"
     r_data.mkdir()
@@ -216,7 +203,7 @@ def test_p0_file_symlinks_never_overwrite_victim_if_supported(tmp_path):
     r_unit.write_text(f"[Service]\nExecStart=/bin/true -data-dir {r_data.as_posix()} -device-listen :18443 -client-listen 127.0.0.1:8787\n",
                       encoding="utf-8")
     violet_relay.export(layout, {"user": "violet", "public_ip": "1.2.3.4"}, unit_path=r_unit)
-    assert victim2.read_text(encoding="utf-8") == "DO_NOT_TOUCH_2"
+    assert victim.read_text(encoding="utf-8") == "DO_NOT_TOUCH"
 
 
 def test_p0_backup_skips_symlinked_files_and_dirs(tmp_path):
@@ -524,9 +511,8 @@ def test_p2_persona_sandbox_strips_think_tags(env_guard, violetdb):
 
 
 def test_p2_control_html_removes_stale_proactive_copy():
-    html = (REPO_ROOT / "wx_ilink_py" / "templates" / "control.html").read_text(encoding="utf-8")
+    html = (REPO_ROOT / "web" / "templates" / "control.html").read_text(encoding="utf-8")
     assert "Memory / Proactive" not in html
-    assert "Memory 默认 0.2" in html
 
 
 def test_p2_root_tasks_exports_validate_loopback_with_urlparse(env_guard):
@@ -547,9 +533,7 @@ def test_p2_root_tasks_exports_validate_loopback_with_urlparse(env_guard):
     ]
     for bad in bad_http_urls:
         (ctrl / "searxng.json").write_text(json.dumps({"url": bad}), encoding="utf-8")
-        (ctrl / "voice.json").write_text(json.dumps({"url": bad}), encoding="utf-8")
         assert root_tasks.searxng_export() is None, bad
-        assert root_tasks.voice_export() is None, bad
 
     for bad_ws in ("ws://127.0.0.1:@evil.com/", "ws://user:pass@127.0.0.1:3001/", "http://127.0.0.1:3001/",
                    "ws://127.0.0.1:0/"):
@@ -558,10 +542,8 @@ def test_p2_root_tasks_exports_validate_loopback_with_urlparse(env_guard):
 
     # Legitimate loopback exports pass
     (ctrl / "searxng.json").write_text(json.dumps({"url": "http://127.0.0.1:18089"}), encoding="utf-8")
-    (ctrl / "voice.json").write_text(json.dumps({"url": "http://127.0.0.1:18095"}), encoding="utf-8")
     (ctrl / "snowluma.json").write_text(json.dumps({"ws_url": "ws://127.0.0.1:3001", "vnc_port": 5900}), encoding="utf-8")
     assert root_tasks.searxng_export()["url"] == "http://127.0.0.1:18089"
-    assert root_tasks.voice_export()["url"] == "http://127.0.0.1:18095"
     assert root_tasks.snowluma_export()["ws_url"] == "ws://127.0.0.1:3001"
 
 
@@ -615,7 +597,7 @@ def test_p0_posix_dir_fd_and_fchown_path_simulated(tmp_path, monkeypatch):
       - Newly created control/ dir AND the file itself are fchown'd to the service user's uid/gid + fchmod'd
     """
     import io
-    from tools import violet_installer, violet_relay, violet_searxng, violet_snowluma, violet_voice
+    from tools import violet_installer, violet_relay, violet_searxng, violet_snowluma
 
     events: list[tuple] = []
     next_fd = [100]
@@ -673,7 +655,6 @@ def test_p0_posix_dir_fd_and_fchown_path_simulated(tmp_path, monkeypatch):
     for idx, (mod, fname, mode) in enumerate((
         (violet_installer, "p.json", 0o640),
         (violet_relay, "r.json", 0o600),
-        (violet_voice, "v.json", 0o640),
         (violet_searxng, "s.json", 0o640),
         (violet_snowluma, "q.json", 0o640),
     )):
@@ -705,8 +686,6 @@ def test_p0_posix_dir_fd_and_fchown_path_simulated(tmp_path, monkeypatch):
             mod._safe_write_owned(target, '{"a":1}', root=data_dir, user="violet", mode=mode)
         elif mod is violet_relay:
             mod._safe_write_owned(target, '{"a":1}', root=data_dir, user="violet", mode=mode)
-        elif mod is violet_voice:
-            mod._safe_write_owned(target, '{"a":1}', root=data_dir, user="violet", mode=mode)
         elif mod is violet_searxng:
             mod._write_owned(target, '{"a":1}', "violet", mode=mode, root=data_dir)
         else:
@@ -732,7 +711,7 @@ def test_p0_posix_dir_fd_and_fchown_path_simulated(tmp_path, monkeypatch):
 def test_p0_posix_fallback_branch_still_fchowns_and_fchmods(tmp_path, monkeypatch):
     """Even when os.supports_dir_fd lacks os.open (fallback branch), all 5 tools MUST still fchmod + fchown."""
     import io
-    from tools import violet_installer, violet_relay, violet_searxng, violet_snowluma, violet_voice
+    from tools import violet_installer, violet_relay, violet_searxng, violet_snowluma
 
     events: list[tuple] = []
     next_fd = [200]
@@ -775,7 +754,6 @@ def test_p0_posix_fallback_branch_still_fchowns_and_fchmods(tmp_path, monkeypatc
     for idx, (mod, fname, mode) in enumerate((
         (violet_installer, "p.json", 0o640),
         (violet_relay, "r.json", 0o600),
-        (violet_voice, "v.json", 0o640),
         (violet_searxng, "s.json", 0o640),
         (violet_snowluma, "q.json", 0o640),
     )):
@@ -798,8 +776,6 @@ def test_p0_posix_fallback_branch_still_fchowns_and_fchmods(tmp_path, monkeypatc
         if mod is violet_installer:
             mod._safe_write_owned(target, '{"a":1}', root=data_dir, user="violet", mode=mode)
         elif mod is violet_relay:
-            mod._safe_write_owned(target, '{"a":1}', root=data_dir, user="violet", mode=mode)
-        elif mod is violet_voice:
             mod._safe_write_owned(target, '{"a":1}', root=data_dir, user="violet", mode=mode)
         elif mod is violet_searxng:
             mod._write_owned(target, '{"a":1}', "violet", mode=mode, root=data_dir)

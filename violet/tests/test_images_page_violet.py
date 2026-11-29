@@ -47,7 +47,7 @@ def test_the_new_settings_are_editable_and_validated():
     from ai.control_config import BY_KEY, validate
     for key in ("VIOLET_IMAGE_GEN_MODEL", "VIOLET_IMAGE_GEN_PROTOCOL", "VIOLET_IMAGE_DAILY_LIMIT",
                 "VIOLET_IMAGE_API_URL", "VIOLET_IMAGE_API_KEY"):
-        assert BY_KEY[key].group == "images"
+        assert BY_KEY[key].group == "capabilities"
     with pytest.raises(ValueError):
         validate("VIOLET_IMAGE_DAILY_LIMIT", 0)
     with pytest.raises(ValueError):
@@ -156,11 +156,11 @@ def test_web_test_reports_search_and_page_reading(admin, monkeypatch):
 
 
 def test_the_images_page_is_in_the_control_center():
-    html = (ROOT / "wx_ilink_py" / "templates" / "control.html").read_text(encoding="utf-8")
-    assert 'data-tab="images"' in html and 'id="tab-images"' in html and "/static/control_images.js" in html
-    js = (ROOT / "wx_ilink_py" / "static" / "control_images.js").read_text(encoding="utf-8")
+    html = (ROOT / "web" / "templates" / "control.html").read_text(encoding="utf-8")
+    assert 'data-view="media"' in html and "/static/app/main.js" in html
+    js = (ROOT / "web" / "static" / "app" / "views" / "media.js").read_text(encoding="utf-8")
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
         assert sink not in js
-    assert "confirm_paid: true" in js and "confirmBox" in js                  # drawing costs money: asked first
+    assert "confirm_paid: true" in js
 
 

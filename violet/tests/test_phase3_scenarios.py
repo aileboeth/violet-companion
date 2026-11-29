@@ -157,57 +157,8 @@ def test_p3_s5_user_corrects_campus_life(make_world):
 # 6. Violet does not ask again about what she already knows
 # ---------------------------------------------------------------------------
 
-def test_p3_s6_known_facts_are_not_asked_again(make_world):
-    w = make_world()
-    from ai.profile_store import Profile
-    profile = Profile(w.db)
-    for key, value, words in (("address_name", "小满", "叫我小满"), ("identity.status", "大学生", "我是大学生"),
-                              ("residence.usual", "平时住学校宿舍", "我平时住校")):
-        profile.facts.remember(key, value, evidence=words, user_message=words)
-    quiet_memory(w)
-    offered = []
-    for i in range(4):
-        say(w, "早上好")
-        offered.append(w.db.fetch_one("SELECT fact_key FROM profile_questions ORDER BY id DESC LIMIT 1"))
-        age_all(w.db, 24)
-        for j in range(6):
-            w.db.add_user_message("text", f"闲聊{i}-{j}")
-    asked = [o["fact_key"] for o in offered if o]
-    assert asked and set(asked) == {"interest"}                    # never a key that is already known
-    system = last_chat_system(w)
-    assert "【已经了解过的方面（不要再问这些）】" in system and "希望被称呼为" in system
-    # once everything optional is known, Violet stops offering questions altogether
-    profile.facts.remember("interest", "打羽毛球", evidence="我喜欢打羽毛球", user_message="我喜欢打羽毛球")
-    age_all(w.db, 24)
-    for j in range(6):
-        w.db.add_user_message("text", f"再聊{j}")
-    say(w, "早上好")
-    assert "【可选的了解】" not in last_chat_system(w)
+# (Onboarding tests removed in Phase 3 minimalist core rebuild.)
 
-
-# ---------------------------------------------------------------------------
-# 7. The user declines a personal question
-# ---------------------------------------------------------------------------
-
-def test_p3_s7_user_declines_and_eve_respects_it(make_world):
-    w = make_world()
-    quiet_memory(w)
-    chat(w, normal="早～对了我该怎么叫你呀")
-    say(w, "早上好")
-    assert "对方希望你怎么称呼他/她" in last_chat_system(w)
-    assert w.db.fetch_one("SELECT * FROM profile_questions")["outcome"] == "offered"
-
-    chat(w, normal="好嘞")
-    say(w, "这个先不告诉你")
-    assert w.db.fetch_one("SELECT outcome FROM profile_questions WHERE fact_key = 'address_name'")["outcome"] == "declined"
-    for i in range(3):
-        age_all(w.db, 24 * 20)
-        for j in range(6):
-            w.db.add_user_message("text", f"随便{i}{j}")
-        say(w, "早上好")
-        assert "希望你怎么称呼" not in last_chat_system(w)
-    asked = {r["fact_key"] for r in w.db.fetch_all("SELECT fact_key FROM profile_questions WHERE outcome = 'offered'")}
-    assert "address_name" not in asked                            # other topics may come up, this one never again
 
 
 # ---------------------------------------------------------------------------

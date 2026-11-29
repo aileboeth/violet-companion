@@ -8,7 +8,6 @@ from typing import Any
 
 from database import VioletDatabase
 from dotenv import load_dotenv
-from ai.debug_visualizer import visualize_pipeline_start, visualize_pipeline_end, visualize_step
 import ai.pipeline_state as _ps
 from ai.settings import ENV_PATH, env_bool, env_str
 from ai.chat_output import NO_REPLY_TOKEN, normalize_chat_output, strip_images
@@ -171,12 +170,6 @@ def format_recalled_memories(memories: list[dict[str, Any]]) -> str:
             tags.append(status_labels[memory["status"]])
         if (memory.get("retrieval") or {}).get("reason") == "user_words":
             tags.append("按这句话里的词找到，不一定相关")       # phase 9.1: found by code, not by a search
-        if memory.get("id") is not None:
-            # phase 9.1.2: an event record that still uses a value the user later corrected (not rewritten, flagged)
-            from ai.memory_consistency import conflict_tag, pending_conflicts
-            conflicts = pending_conflicts(violetdb, "event_memories", int(memory["id"]), memory.get("content"))
-            if conflicts:
-                tags.append(conflict_tag(conflicts))
         lines.append(f"- id={memory.get('id')}; [{' / '.join(tags)}] {memory.get('content')}")
     rule = "进展未知或很久以前的事别假定现状或追问；已结束的事别当正在发生。"
     if any((m.get("kind") or "legacy") == "legacy" for m in memories):
@@ -195,7 +188,7 @@ CONSISTENCY_HINTS = {
     "forbidden_backstory": "人设里没有这样的背景",
     "identity_conflict": "与虚拟身份设定不符",
     "external_as_experience": "这是网上看到的外部资料，不是你的亲身经历，可以说“看到一篇文章说…”",
-    "camera_claim": "图片是 AI 画的插画，不是照片，不能说是拍的、自拍或摄像头拍的",
+    "camera_claim": "图片是 AI 生成的，不是摄像头实拍的，不能说是真实拍摄的",
     # phase 8.9.4 / 2026-11-28 (v0.7.83)
     "stale_weather": "对方这次没提天气，你也不知道现实里的天气；不要自己编造天气，也别把以前聊到的天气说成现在",
     # phase 8.9.5
@@ -210,67 +203,45 @@ CONSISTENCY_HINTS = {
 }
 
 
+def _hint_for(check: str, detail: str) -> str:
+    if check == "camera_claim":
+        from ai.images.visual import image_style
+        if image_style() == "illustration":
+            return "图片是 AI 画的插画，不是照片，不能说是拍的、自拍或摄像头拍的"
+        return "图片是 AI 生成的，不是摄像头实拍的，不能说是真实拍摄的"
+    return CONSISTENCY_HINTS.get(check, detail)
+
+
 def consistency_note(violations: list[Any]) -> str:
     """Correction note for one rewrite: name the lines, ask for a natural rephrase, keep the rest."""
-    from ai.semantic_guard import is_uncertain
-    parts = [f"“{v.line}”（{CONSISTENCY_HINTS.get(v.check, v.detail)}）" for v in violations if v.line]
+    parts = [f"“{v.line}”（{_hint_for(v.check, v.detail)}）" for v in violations if v.line]
     note = "；".join(dict.fromkeys(parts))
-    if any(is_uncertain(v) for v in violations):
-        note += "。这些说法无法确认，请自然地改成想法、打算或感受，不要描述没有记录的具体经历"
     return note + "。其余内容和语气尽量保持不变"
 
 
 def _certain(violations: list[Any]) -> list[Any]:
-    """2026-11-11 (audit A8): only findings the rules are sure of (a made-up family, a plan told as done, a "photo",
-    drafting notes) are cut out of a reply. "No recorded event behind this" and "sounds like the owner's experience"
-    are guesses from keywords: they get the one rewrite, and what the model writes then is sent -- a guess no longer
-    deletes a line (the reply used to arrive with a sentence missing, sometimes down to one leaning half-line)."""
-    from ai.semantic_guard import is_uncertain
-    return [v for v in violations if not is_uncertain(v)]
-
-
-def _review(guard, semantic, text: str, user_message: str = "") -> list[Any]:
-    violations = guard.check_reply(text, user_message=user_message)
-    if violations and semantic is not None:
-        try:
-            violations = semantic.review(violations)
-        except Exception:
-            logger.exception("semantic review failed; rule findings kept")
-    return violations
+    from ai.consistency import check_spec
+    return [v for v in violations if check_spec(v.check).action == "certain_drop"]
 
 
 def guard_reply(content: str, regenerate=None, entity: str = "reply", turn_used_web: bool = False,
                 turn_used_schedule: bool = False, turn_sent_media: bool = False,
                 user_message: str = "") -> tuple[str, list[Any]]:
-    """Keep Violet's text consistent with her recorded life and persona (phase 4, 5A).
+    """Run hard technical consistency checks on a generated reply.
 
-    1. rules (ai/consistency.py);
-    2. optional semantic review of UNCERTAIN findings only (ai/semantic_guard.py):
-       may clear a finding with evidence, never changes recorded history;
-    3. enforce: one natural rephrase with a correction note; after it only lines the rules are
-       sure about are dropped (_certain) -- a keyword guess never deletes a line of a rewritten reply.
-    flag: record only; off: nothing. Returns (text, violations_found).
+    enforce: one natural rephrase with a correction note, then drop any still-violated lines;
+    flag: record only; off: no-op. Returns (text, violations_found).
     """
-    from ai.consistency import ConsistencyGuard, guard_mode
-    from ai.semantic_guard import SemanticGuard
+    from ai.consistency import ConsistencyGuard, check_spec, guard_mode
     mode = guard_mode()
     if mode == "off" or not content:
         return content, []
-    # 2026-11-11 (eval on the user's server: "给我唱首歌嘛" -> the lyrics inside <voice> were read as claims about her
-    # own life, and the rewrite lost the voice message): what she reads, sings or recites in a voice message is a
-    # performance, not a statement -- only her written lines are checked
-    def written(text: str) -> str:
-        return re.sub(r"<voice>.*?</voice>", "", text or "", flags=re.S)
-    if not written(content).strip():
-        return content, []
     try:
         guard = ConsistencyGuard(violetdb)
-        guard.check_weather = entity == "reply"          # phase 8.9.4: a proactive weather task has real data
-        guard.turn_used_web = turn_used_web               # phase 9.3: "刚查了一下" is backed by this turn's search
-        guard.turn_used_schedule = turn_used_schedule     # phase 9.4.2: "看了下你的课表" is this turn's lookup
-        guard.turn_sent_media = turn_sent_media           # 2026-11-27: media/image actually sent in this turn
-        semantic = SemanticGuard(violetdb)
-        violations = _review(guard, semantic, written(content), user_message=user_message)
+        guard.turn_used_web = turn_used_web
+        guard.turn_used_schedule = turn_used_schedule
+        guard.turn_sent_media = turn_sent_media
+        violations = guard.check_reply(content, user_message=user_message)
     except Exception:
         logger.exception("consistency guard failed; reply not checked")
         return content, []
@@ -279,25 +250,26 @@ def guard_reply(content: str, regenerate=None, entity: str = "reply", turn_used_
     from ai.life_store import LifeStore
     store = LifeStore(violetdb)
     for v in violations:
-        semantic_note = f" | semantic: {v.semantic}" if v.semantic else ""
-        store.flag(entity, None, v.check, f"{v.detail} | {v.line or ''}{semantic_note}")
+        store.flag(entity, None, v.check, f"{v.detail} | {v.line or ''}")
     if mode != "enforce":
+        return content, violations
+    actionable = [v for v in violations if check_spec(v.check).action != "flag_only"]
+    if not actionable:
         return content, violations
     if regenerate is not None:
         try:
-            retry = regenerate(consistency_note(violations))
-            # a line the model left exactly as it was ignored the correction: out, as before. A sentence it did
-            # rewrite is only cut when the rules are sure about it (_certain)
-            ignored = {v.line for v in violations if v.line}
-            remaining = [v for v in _review(guard, semantic, written(retry), user_message=user_message)
-                         if v.line in ignored or v in _certain([v])]
+            retry = regenerate(consistency_note(actionable))
+            ignored = {v.line for v in actionable if v.line}
+            remaining = [
+                v for v in guard.check_reply(retry, user_message=user_message)
+                if check_spec(v.check).action != "flag_only" and (v.line in ignored or v in _certain([v]))
+            ]
             if not remaining:
                 return retry, violations
             return guard.drop_lines(retry, remaining), violations
         except Exception:
             logger.exception("regeneration after consistency violation failed")
-    # no rewrite was possible (her own proactive message): a guessed finding is still left out, as before
-    return guard.drop_lines(content, violations if regenerate is None else _certain(violations)), violations
+    return guard.drop_lines(content, actionable), violations
 
 
 def enforce_follow_up_preference(user_message: str, content: str, regenerate=None) -> tuple[str, dict[str, Any] | None]:
@@ -539,7 +511,6 @@ def _run_pipeline(
 
     Returns {"chat", "memory", "recalled_memories", "user_raised_memory_ids", "actions", "tool_notes", "errors",
     "chat_failed"}."""
-    visualize_pipeline_start(user_message)
     effective_turn_id = turn_id or (None if defer_memory else f"sync-{uuid.uuid4().hex[:12]}")
     _ps.pipeline_start("chat", user_message[:60], turn_id=turn_id)
     errors: dict[str, str] = {}
@@ -554,18 +525,15 @@ def _run_pipeline(
     trace.step("可用工具", 工具=sorted(catalog.tools) or None, 连不上=[u.get("server") for u in catalog.unavailable] or None,
                已停用=catalog.disabled or None, 未授权=catalog.refused or None)
 
-    from ai import test_mode
-    testing = test_mode.active()          # no memories, no topic bookkeeping, no persona checks
     recalled_memories: list[dict[str, Any]] = []
     try:
         # memories the owner's own words are about (a search by the code; she can search more with query_memory)
         from ai.recall_search import user_word_recall
-        if not testing:
-            recalled_memories = user_word_recall(violetdb, user_message, exclude_ids=[])
+        recalled_memories = user_word_recall(violetdb, user_message, exclude_ids=[])
     except Exception:
         logger.exception("word recall failed; continuing without")
     try:
-        user_raised = [] if testing else TopicTracker(violetdb).note_user_mentions(user_message, recalled_memories)
+        user_raised = TopicTracker(violetdb).note_user_mentions(user_message, recalled_memories)
     except Exception:
         logger.exception("could not record user-raised topics")
         user_raised = []
@@ -581,36 +549,33 @@ def _run_pipeline(
         recalled_memories = [m for m in recalled_memories if m.get("id") != forget["memory_id"]]
 
     direct = direct_tools(catalog)
-    decision_res: dict[str, Any] = {"ran": False, "reason": "testing" if testing else "skipped", "note": ""}
-    if not testing:
-        try:
-            from ai import turn_decision
-            run_dec, dec_reason = turn_decision.should_decide(violetdb, user_message)
-            if run_dec:
-                visualize_step("Turn Decision", "第一层回合决断（剧情进展与工具建议）")
-                _ps.node_start("Decision", input_data={"user_message": user_message, "trigger_reason": dec_reason})
-                decision_res = turn_decision.decide_turn(
-                    violetdb,
-                    user_message,
-                    direct_tools=direct,
-                    prechecked=(True, dec_reason),
-                )
-                _ps.node_done(
-                    "Decision",
-                    "Chat",
-                    output_data={k: v for k, v in decision_res.items() if k != "note"},
-                )
-            else:
-                decision_res = {"ran": False, "reason": dec_reason, "note": ""}
-        except Exception as exc:                            # noqa: BLE001
-            logger.debug("turn decision skipped: %s", exc)
-            decision_res = {"ran": False, "reason": "error", "error": str(exc)[:120], "note": ""}
+    decision_res: dict[str, Any] = {"ran": False, "reason": "skipped", "note": ""}
+    try:
+        from ai import turn_decision
+        run_dec, dec_reason = turn_decision.should_decide(violetdb, user_message)
+        if run_dec:
+            _ps.node_start("Decision", input_data={"user_message": user_message, "trigger_reason": dec_reason})
+            decision_res = turn_decision.decide_turn(
+                violetdb,
+                user_message,
+                direct_tools=direct,
+                prechecked=(True, dec_reason),
+            )
+            _ps.node_done(
+                "Decision",
+                "Chat",
+                output_data={k: v for k, v in decision_res.items() if k != "note"},
+            )
+        else:
+            decision_res = {"ran": False, "reason": dec_reason, "note": ""}
+    except Exception as exc:                            # noqa: BLE001
+        logger.debug("turn decision skipped: %s", exc)
+        decision_res = {"ran": False, "reason": "error", "error": str(exc)[:120], "note": ""}
 
-    visualize_step("Chat Generation", "生成回复消息")
     _ps.node_start("Chat", input_data={"user_message": user_message, "recalled_memories_count": len(recalled_memories)})
     chat_context = {
         "recalled_memories": recalled_memories,
-        "restricted_topics": [] if testing else cooling_topics_for_turn(recalled_memories),
+        "restricted_topics": cooling_topics_for_turn(recalled_memories),
         "turn_id": turn_id,
         "turn_key": turn_key or turn_id,       # stable across crash recovery (inbound ids): idempotent images
         "forget_note": forget_note(forget) if forget is not None else None,
@@ -655,32 +620,25 @@ def _run_pipeline(
             if used("violet-schedule"):
                 guard_flags["turn_used_schedule"] = True
             first = chat_result
-            guarded, violations = (chat_result.get("content", ""), []) if testing else guard_reply(
+            guarded, violations = guard_reply(
                 chat_result.get("content", ""),
                 regenerate=lambda note: rewrite_reply(
                     chat_agent, user_message, chat_context, first, first.get("content", ""),
-                    "里面有和已记录的事实对不上的说法：" + note + "。没有记录的事不要说自己做过，计划不要说成已经完成，"
-                    "不要编造家人、工作、学校等背景"),
+                    "里面有和已记录的事实对不上的说法：" + note),
                 **guard_flags,
             )
             if violations:
                 chat_result = {**chat_result, "content": guarded, "consistency_violations": [v.check for v in violations]}
-                if not guarded.strip():
+                if not guarded.strip() and not chat_result.get("image_asset_ids"):
                     errors["chat"] = "consistency: every line contradicted recorded facts"
                     chat_result["failed"] = True
-            if not chat_result.get("failed") and not testing:
+            if not chat_result.get("failed"):
                 before = chat_result.get("content", "")
                 content, follow_up = enforce_follow_up_preference(
                     user_message, before,
                     regenerate=lambda note: rewrite_reply(chat_agent, user_message, chat_context, first, before, note))
                 if follow_up is not None:
                     chat_result = {**chat_result, "content": content, "follow_up_check": follow_up}
-                if not _used_note_feeling(chat_result):
-                    try:
-                        from ai import mood
-                        mood.owner_scold_fallback(violetdb, user_message, chat_result.get("content", ""))
-                    except Exception:
-                        logger.exception("owner scold mood fallback failed")
     except Exception as exc:
         logger.exception("ChatAgent failed")
         errors["chat"] = f"{exc.__class__.__name__}: {exc}"
@@ -690,21 +648,16 @@ def _run_pipeline(
                                                 "error": chat_result.get("error")})
 
     def result(memory_result: dict[str, Any]) -> dict[str, Any]:
-        visualize_pipeline_end()
         _ps.pipeline_end(error="; ".join(f"{k}: {v}" for k, v in errors.items())[:500] if errors else None)
         return {"chat": chat_result, "memory": memory_result, "recalled_memories": recalled_memories,
                 "user_raised_memory_ids": user_raised, "actions": actions, "tool_notes": tool_notes,
                 "decision": {k: v for k, v in decision_res.items() if k != "note"},
                 "errors": errors, "chat_failed": bool(chat_result.get("failed"))}
 
-    if defer_memory or testing:
-        if testing:
-            _ps.node_skip("Memory", "测试模式不记")
-        else:
-            _ps.node_queue("Memory", "回复发出后在后台整理，结果会显示在这里")
+    if defer_memory:
+        _ps.node_queue("Memory", "回复发出后在后台整理，结果会显示在这里")
         return result({"content": "", "messages": [], "raw": {}, "skipped": True, "deferred": True})
 
-    visualize_step("Memory Processing", "处理记忆存储")
     from ai.memory_jobs import build_memory_input
     assistant_reply = chat_result.get("content") or ""
     memory_input = build_memory_input(user_message, assistant_reply)
@@ -769,7 +722,6 @@ def run_proactive_pipeline(
                 violetdb.update_proactive_event(state["event_id"], status="failed", reason=reason)
         except Exception:
             logger.exception("could not record proactive failure")
-        visualize_pipeline_end()
         _ps.pipeline_end(error=reason)
         return {
             "event_id": state["event_id"],
@@ -787,14 +739,12 @@ def _run_proactive_pipeline(
     from ai.channels.outbound import chat_payload
 
     event_type = event_context.get("event_type", "scheduled_check")
-    visualize_pipeline_start(f"[proactive] {event_type}")
     _ps.pipeline_start("proactive", event_type)
 
     conversation_state = event_context.get("conversation_state") or {}
     restricted = restricted_topics_from_state(conversation_state)
     phone_note = "\n".join(x for x in (event_context.get("phone_moment"), event_context.get("phone_now")) if x)
 
-    visualize_step("Chat Generation", "判断并生成主动联系消息")
     _ps.node_start("Chat", input_data={"trigger": "[proactive event]", "event_type": event_type,
                                        "warmth_level": event_context.get("warmth_level")})
     chat_result = chat_agent.run(
@@ -827,7 +777,6 @@ def _run_proactive_pipeline(
             scheduled_at=event_context.get("scheduled_at"),
         )
         state["event_id"] = event_id
-        visualize_pipeline_end()
         _ps.pipeline_end(error=reason)
         return {"event_id": event_id, "chat": chat_result, "should_send": False, "error": reason}
 
@@ -844,7 +793,6 @@ def _run_proactive_pipeline(
             scheduled_at=event_context.get("scheduled_at"),
         )
         state["event_id"] = event_id
-        visualize_pipeline_end()
         _ps.pipeline_end()
         return {"event_id": event_id, "chat": chat_result, "should_send": False}
 
@@ -864,7 +812,6 @@ def _run_proactive_pipeline(
                 scheduled_at=event_context.get("scheduled_at"),
             )
             state["event_id"] = event_id
-            visualize_pipeline_end()
             _ps.pipeline_end()
             return {"event_id": event_id, "chat": chat_result, "should_send": False, "error": reason}
 
@@ -883,7 +830,6 @@ def _run_proactive_pipeline(
             scheduled_at=event_context.get("scheduled_at"),
         )
         state["event_id"] = event_id
-        visualize_pipeline_end()
         _ps.pipeline_end()
         return {"event_id": event_id, "chat": chat_result, "should_send": False, "error": reason}
 
@@ -900,7 +846,6 @@ def _run_proactive_pipeline(
         scheduled_at=event_context.get("scheduled_at"),
     )
     state["event_id"] = event_id
-    visualize_pipeline_end()
     _ps.pipeline_end()
     return {
         "event_id": event_id,

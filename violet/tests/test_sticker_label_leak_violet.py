@@ -64,11 +64,10 @@ def test_picture_and_voice_labels_and_the_real_markers(db):
     from ai.chat_output import normalize_chat_output
     s = stickers.add_bytes(db, PNG, source="upload", description="比心")
     payload = normalize_chat_output("[图片：她画的 AI 插画]\n[语音] 晚安呀\n看这个\n[[图片:7]]")
-    assert _kinds(payload) == [("voice", "晚安呀"), ("text", "看这个"), ("image", None)]
+    assert _kinds(payload) == [("text", "晚安呀"), ("text", "看这个"), ("image", None)]
     assert payload["messages"][2]["asset_id"] == 7
     assert _kinds(normalize_chat_output(f"[[表情:{s['id']}]]")) == [("sticker", s["id"])]       # untouched
     assert _kinds(normalize_chat_output(f"[表情:{s['id']}]")) == [("sticker", s["id"])]         # one bracket
-    assert _kinds(normalize_chat_output("[[语音]]早安")) == [("voice", "早安")]
     assert _kinds(normalize_chat_output("我在[图书馆]呢")) == [("text", "我在[图书馆]呢")]           # other brackets
 
 
@@ -115,6 +114,7 @@ def test_a_turn_of_only_a_gone_sticker_is_left_out(db, single):
 
 
 def test_in_a_group_a_copied_label_becomes_her_sticker(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai import stickers
     from ai.social.store import SocialStore
     store = SocialStore(db)

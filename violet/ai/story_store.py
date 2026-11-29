@@ -624,13 +624,13 @@ def format_active_arc_block(arc: dict[str, Any], *, ripe_seeded: bool = False) -
             footer = (
                 "规则：这件事已压在心底一阵子；遇到聊近况、休息、手机或语气放缓时，请自然露出一丝可察觉的小异常，"
                 "点到即止、别一次性倒出全貌，把追问权留给对方；别每句都用“……”开头；"
-                "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
+                "未实际调用发图工具成功前，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
             )
         else:
             footer = (
                 "规则：这只是埋在心底的轻伏笔，日常照常聊天，不要主动一次性全倒出来，别每句都用“……”开头；"
                 "只在顺口时偶露一丝心不在焉，对方敏锐追问时才慢慢松一点口；"
-                "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
+                "未实际调用发图工具成功前，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
             )
         return STORY_SEEDED_HEADER, lines, footer
 
@@ -651,10 +651,16 @@ def format_active_arc_block(arc: dict[str, Any], *, ripe_seeded: bool = False) -
         lines.append(f"- 本幕边界：{cur_act['reveal_boundary'][:80]}")
     if brief:
         lines.append(f"- 下步参考：{brief[:80]}")
+    from ai import persona_policy
+    ending_tail = (
+        "对方选择会改变走向，最终朝温暖化解的 Happy Ending 走。"
+        if persona_policy.story_ending() == "he"
+        else "对方选择会真实改变走向，顺着互动自然推进与收束。"
+    )
     footer = (
         "规则：别强行抢戏，对方聊别的就先陪对方；聊到或对方关心时自然展开并可补充合理细节，"
-        "别推翻已坐实进展也别提前跳幕剧透，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
+        "别推翻已坐实进展也别提前跳幕剧透，未实际调用发图工具成功前严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
         "保持微信聊天节奏（每次1-3条短消息，别每句重复称呼对方，别每句都用“……”开头），"
-        "对方选择会改变走向，最终朝温暖化解的 Happy Ending 走。"
+        f"{ending_tail}"
     )
     return STORY_ACTIVE_HEADER, lines, footer

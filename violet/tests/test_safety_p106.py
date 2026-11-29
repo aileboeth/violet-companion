@@ -62,7 +62,7 @@ def test_an_unsealed_message_is_refused_even_when_its_text_is_harmless(world):  
 def test_ordinary_replies_are_not_blocked(text):
     from ai.channels.outbound import find_leak, register_instructions, reset_for_tests
     reset_for_tests()
-    prompt = (Path(PROJECT) / "persona" / "chat_prompt_versions" / "chat.v1.txt").read_text(encoding="utf-8")
+    prompt = (Path(PROJECT) / "persona" / "chat_prompt_versions" / "chat.v4.txt").read_text(encoding="utf-8")
     register_instructions("ChatAgent", prompt)
     try:
         assert find_leak(text) is None

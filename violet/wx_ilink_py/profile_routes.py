@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from flask import Flask, jsonify, request
 
-from ai.onboarding import OnboardingPlanner
 from ai.profile_store import Profile, purge_event_memory
 
 DELETION_POLICY = {
@@ -25,7 +24,6 @@ DELETION_POLICY = {
 
 def register_profile_routes(app: Flask, violetdb) -> None:
     profile = Profile(violetdb)
-    onboarding = OnboardingPlanner(violetdb, profile.facts)
 
     def ok(payload, status=200):
         return jsonify(payload), status
@@ -44,7 +42,6 @@ def register_profile_routes(app: Flask, violetdb) -> None:
             "situations": {"current": profile.situations.current(include_disabled=True),
                            "recent": profile.situations.list(limit=30)},
             "preferences": {"effective": profile.preferences.effective(), "all": profile.preferences.list()},
-            "questions": violetdb.fetch_all("SELECT * FROM profile_questions ORDER BY id DESC LIMIT 50"),
             "audit": profile.audit.entries(limit=50),
             "deletion_policy": DELETION_POLICY,
         })
@@ -157,10 +154,6 @@ def register_profile_routes(app: Flask, violetdb) -> None:
         except ValueError:
             return bad("not found", 404)
         return ok({"deleted": pref_id})
-
-    @app.post("/api/profile/questions/reset")
-    def reset_questions():
-        return ok({"reset": onboarding.reset()})
 
     # -- event memories: forbid / delete ---------------------------------------------------
     @app.post("/api/memories/<int:memory_id>/<action>")

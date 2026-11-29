@@ -31,7 +31,7 @@ def test_csp_allows_only_our_own_script_files():
 
 
 def test_no_page_needs_inline_script():
-    pages = [WEB / "templates" / "control.html"]
+    pages = [WEB.parent / "web" / "templates" / "control.html"]
     from wx_ilink_py import auth
     sources = [p.read_text(encoding="utf-8") for p in pages] + [auth._LOGIN_PAGE]
     for text in sources:
@@ -48,13 +48,13 @@ def test_scripts_do_not_build_html_from_strings():
 
 
 def test_dom_helper_refuses_script_urls():
-    text = (WEB / "static" / "control.js").read_text(encoding="utf-8")
-    guard = re.search(r'k === "href" \|\| k === "src"\) && !/(.+?)/i\.test', text)
-    assert guard, "h() must check href / src"
-    pattern = re.compile(guard.group(1).replace("(?!\\/)", "(?!/)"), re.I)
+    text = (WEB.parent / "web" / "static" / "app" / "core" / "dom.js").read_text(encoding="utf-8")
+    guard = re.search(r"SAFE_URL_RE\s*=\s*/(.+?)/i", text)
+    assert guard, "dom.js must define SAFE_URL_RE to guard href / src"
+    pattern = re.compile(guard.group(1).replace("\\/", "/"), re.I)
     ok = ["https://github.com/aileboeth/violet-companion/releases", "http://example.com", "/api/control/qq/screen",
           "#x", "data:image/png;base64,AAAA", "blob:https://x/1"]
-    bad = ["javascript:alert(1)", " JavaScript:alert(1)".strip(), "data:text/html,<script>x</script>", "vbscript:x",
+    bad = ["javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,<script>x</script>", "vbscript:x",
            "//evil.example/x", "file:///etc/passwd"]
     assert all(pattern.match(u) for u in ok)
     assert not any(pattern.match(u) for u in bad)

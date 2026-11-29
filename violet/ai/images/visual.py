@@ -34,6 +34,9 @@ from ai.persona import persona_dir
 
 CAPTION_AI = "AI 生成的插画"
 CAPTION_AI_PHOTO = "AI 生成的图片"
+CAPTION_PHOTO = "照片"
+CAPTION_ILLUSTRATION = "插画"
+CAPTION_ANIME = "图片"
 
 # 2026-10-30 (user: 生的图没有规则，很像 AI 生的那种动漫图，尽量靠近现实的情境): VIOLET_IMAGE_STYLE
 #   photo (default)  like a life photo taken with a phone, in a real setting and the real time of day
@@ -42,12 +45,12 @@ CAPTION_AI_PHOTO = "AI 生成的图片"
 STYLES = ("photo", "illustration", "anime")
 STYLE_RULES = {
     "photo": ("像用手机随手拍的真实生活照：真实的光源（窗外天光、台灯、路灯、屏幕光），光线和时间、天气一致；"
-              "普通手机镜头的视角和景深，轻微噪点，构图随意、不摆拍；真实材质（布料褶皱、木纹、纸张、玻璃反光）、"
-              "真实而普通的生活环境，东西有一点乱也没关系；人物是普通人的真实长相，皮肤有自然纹理，不磨皮、不完美对称。",
-              ["动漫或二次元画风", "插画或 CG 渲染感", "过度磨皮和塑料感", "影棚灯光和完美构图", "过饱和的颜色",
-               "水印、文字、相机参数", "真实品牌标志", "夸张身材或性感化", "影视或游戏角色的样子"]),
-    "anime": ("日系动漫画风：干净的线条和赛璐璐上色，背景是具体的生活场景，光线和时间一致。",
-              ["照片级写实", "水印或文字", "真实品牌标志", "夸张身材或性感化", "影视或游戏角色的样子"]),
+              "普通手机镜头的视角和景深，轻微自然噪点，构图自然随性、不刻意摆拍；真实材质（布料褶皱、木纹、纸张、玻璃反光）、"
+              "真实生活环境，东西有一点生活气息也没关系；人物神态自然真实，皮肤质感通透自然，不过度磨皮。",
+              ["动漫或二次元画风", "插画或 CG 渲染感", "过度磨皮和塑料感", "影棚灯光和商业硬照构图", "过饱和的颜色",
+               "水印、文字、相机参数", "真实品牌标志", "画面畸变或多余肢体"]),
+    "anime": ("日系动漫画风：干净流畅的线条和通透光影上色，背景是具体的生活场景，光线和时间一致。",
+              ["照片级写实", "水印或文字", "真实品牌标志", "画面畸变或多余肢体"]),
 }
 SHOTS = {
     "selfie": "她用手机前置摄像头自拍：手臂长度的距离，略微俯拍或平视，画面里看得到她身后的真实环境",
@@ -58,18 +61,58 @@ SHOTS = {
 
 # 2026-10-31 (user's server, task 38): the chat model wrote its own English addition -- "non-human digital persona
 # ... silver-violet hair ... tasteful anime-inspired illustration" -- and gpt-image followed it, not the life-photo
-# style or her appearance. The addition may describe the scene; style words always go, and for a picture of her also
-# looks (hair, eyes, skin, body) and "virtual / non-human / digital being" -- those come from the visual profile.
+# style or her appearance. The addition may describe the scene, expression and pose; style words go in photo mode,
+# and for a picture of her only explicit non-human / hair-colour overrides go (never normal expression or pose words
+# like eyes/face/hair/lips/眼睛/头发).
 STYLE_WORDS = re.compile(r"(anime|manga|cartoon|chibi|illustrat|drawing|painting|painted|sketch|cel[- ]?shad|comic|"
                          r"\bcg\b|3d render|render(ed|ing)?|digital art|concept art|artstation|stylized|semi-realistic|"
                          r"watercolou?r|vector|pixel art|动漫|二次元|插画|漫画|卡通|手绘|绘画|画风|水彩|厚涂|立绘|渲染|CG|赛璐璐|Q版)", re.I)
-LOOK_WORDS = re.compile(r"(hair|eyes?\b|iris|skin|face|freckle|lips|body|figure|tall|slim|cute girl|beautiful|"
-                        r"non-human|not human|digital (persona|being|avatar|girl)|virtual|hologram|holographic|glowing|"
-                        r"robot|android|cyborg|fictional|发色|头发|长发|短发|发型|眼睛|瞳|皮肤|五官|身材|虚拟|数字人|全息|机器人|非人类)", re.I)
+LOOK_WORDS = re.compile(
+    r"(non-human|not human|digital (persona|being|avatar|girl)|virtual|hologram|holographic|glowing|"
+    r"robot|android|cyborg|fictional|"
+    r"(?:silver[- ]?violet|silver|white|pink|blue|purple|green|blonde|red|black|brown)\s+hair|"
+    r"(?:发色|银发|白发|蓝发|粉发|紫发|红发|金发|虚拟|数字人|全息|机器人|非人类))",
+    re.I,
+)
+
+# Exact shipped v1.0.0 visual_profile.json strings for non-destructive migration of existing <data>/control/visual/*.json.
+_LEGACY_VISUAL_DEFAULTS: dict[str, Any] = {
+    "identity_note": {
+        "Violet 是虚拟人物。所有关于她的图片都是 AI 生成的插画，不是照片，也不是摄像头拍摄。",
+    },
+    "appearance": {
+        "overall": {"看起来二十多岁的普通年轻人，神情温和、安静，带一点好奇"},
+        "hair": {"深色及肩短发，发尾自然，不做夸张造型"},
+        "face": {"五官柔和自然，不刻意修饰，不按任何审美模板美化"},
+        "build": {"普通身形，不强调身材"},
+    },
+    "wardrobe": {
+        "style": {"宽松舒适的日常衣服：针织衫、棉质衬衫、帆布外套"},
+        "accessories": {"很少：一块旧手表，偶尔一个帆布包"},
+    },
+}
+_LEGACY_AVOID_STRIP = frozenset({"夸张身材或性感化", "影视或游戏角色的样子"})
+_LEGACY_AVOID_EXACT = [
+    "照片级写实", "相机水印或拍摄参数", "真实品牌标志", "夸张身材或性感化", "影视或游戏角色的样子",
+]
+
+
+def _current_core():
+    try:
+        from ai.persona import PersonaCore
+        return PersonaCore.load()
+    except Exception:                                     # noqa: BLE001
+        return None
+
+
+def _image_ai_disclosure(core=None) -> bool:
+    from ai import persona_policy
+    return persona_policy.image_ai_disclosure(core if core is not None else _current_core())
 
 
 def clean_extra(text: str, about_her: bool) -> str:
-    """The model's addition without style words (and, for a picture of her, without looks): clause by clause."""
+    """The model's addition without conflicting style words (and, for a picture of her, without non-human / hair-colour
+    overrides), preserving natural expression and pose descriptions."""
     style = image_style()
     clauses = re.split(r"[,，;；。\n]+", text or "")
     kept = []
@@ -154,15 +197,95 @@ class VisualIdentityManager:
     def name(self) -> str:
         return str((self.persona().get("identity") or {}).get("name") or "Violet")
 
-    def load(self) -> dict[str, Any]:
-        if self.path.is_file():
-            return json.loads(self.path.read_text(encoding="utf-8"))
+    def _shipped_baseline(self) -> dict[str, Any]:
         data = json.loads(self.shipped_path.read_text(encoding="utf-8"))
         own = self.persona().get("visual")
         if isinstance(own, dict):
             for key, value in own.items():
                 data[key] = {**data[key], **value} if isinstance(value, dict) and isinstance(data.get(key), dict) else value
         return data
+
+    def _migrate_legacy_profile(self, data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """Non-destructively migrate exact v1.0.0 shipped defaults in <data>/control/visual/<scope>.json.
+        Any field edited by the user is preserved untouched."""
+        baseline = self._shipped_baseline()
+        changed: list[str] = []
+        if data.get("identity_note") in _LEGACY_VISUAL_DEFAULTS["identity_note"]:
+            data["identity_note"] = baseline.get("identity_note", data["identity_note"])
+            changed.append("identity_note")
+        for group in ("appearance", "wardrobe"):
+            legacy_map = _LEGACY_VISUAL_DEFAULTS.get(group, {})
+            section = data.get(group)
+            base_sec = baseline.get(group)
+            if isinstance(section, dict) and isinstance(base_sec, dict):
+                sec_changed = False
+                for field_key, legacy_vals in legacy_map.items():
+                    if section.get(field_key) in legacy_vals and field_key in base_sec:
+                        section[field_key] = base_sec[field_key]
+                        sec_changed = True
+                if sec_changed:
+                    changed.append(group)
+        history = data.get("history") if isinstance(data.get("history"), list) else []
+        art_user_edited = any(
+            isinstance(h, dict)
+            and "art_style" in (h.get("fields") or [])
+            and not str(h.get("actor") or "").startswith("system")
+            for h in history
+        )
+        art_style = data.get("art_style")
+        if isinstance(art_style, dict) and not art_user_edited:
+            avoid = art_style.get("avoid")
+            if isinstance(avoid, list):
+                if avoid == _LEGACY_AVOID_EXACT:
+                    art_style["avoid"] = list((baseline.get("art_style") or {}).get("avoid") or [])
+                    changed.append("art_style")
+                elif any(item in _LEGACY_AVOID_STRIP for item in avoid):
+                    art_style["avoid"] = [item for item in avoid if item not in _LEGACY_AVOID_STRIP]
+                    changed.append("art_style")
+        return data, changed
+
+    def _persist_migrated(self, data: dict[str, Any], changed: list[str]) -> None:
+        old_version = str(data.get("version", "1.0.0"))
+        major, minor, *_ = (old_version.split(".") + ["0", "0"])
+        try:
+            data["version"] = f"{major}.{int(minor) + 1}.0"
+        except ValueError:
+            data["version"] = "2.0.0"
+        history = list(data.get("history") or [])
+        history.append({
+            "version": data["version"],
+            "changed_at": (self.db.now() if self.db else "")[:19],
+            "actor": "system:migration",
+            "note": "自动迁移旧版默认视觉限制字段（保留用户手改项）",
+            "fields": sorted(changed),
+        })
+        data["history"] = history[-50:]
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError:
+            return
+        if self.db is not None:
+            try:
+                self.db.execute(
+                    "INSERT INTO visual_profile_versions (version, sha256, content, actor, note, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (data["version"], self.sha(data), json.dumps(data, ensure_ascii=False), "system:migration",
+                     f"[{self.scope}] 自动迁移旧版默认视觉限制字段"[:200], self.db.now()),
+                )
+            except Exception:                             # noqa: BLE001 -- minimal DBs without the table
+                pass
+
+    def load(self) -> dict[str, Any]:
+        if self.path.is_file():
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data, changed = self._migrate_legacy_profile(data)
+            if changed:
+                self._persist_migrated(data, changed)
+            return data
+        return self._shipped_baseline()
 
     def sha(self, data: dict[str, Any] | None = None) -> str:
         raw = json.dumps(data or self.load(), ensure_ascii=False, sort_keys=True)
@@ -186,15 +309,18 @@ class VisualIdentityManager:
                       f"{a.get('build', '')}",
                       f"服饰：{w.get('style', '')}；颜色：{'、'.join(w.get('colors', []))}；配饰：{w.get('accessories', '')}"]
         if style == "illustration":
+            profile_avoid = list(dict.fromkeys([*(s.get("avoid") or []), "照片级写实"]))
             lines += [f"画风：{s.get('medium', '')}；光线：{s.get('lighting', '')}；构图：{s.get('composition', '')}；"
                       f"整体色调：{'、'.join(p.get('palette', []))}",
-                      "这是一张插画，不是照片：不要照片写实效果、相机水印或拍摄参数。避免：" + "、".join(s.get("avoid", []))]
+                      "这是一张插画，不是照片：不要照片写实效果、相机水印或拍摄参数。避免：" + "、".join(profile_avoid)]
         else:
-            rule, avoid = STYLE_RULES[style]
-            lines += [f"风格：{rule}", "避免：" + "、".join(avoid)]
+            rule, base_avoid = STYLE_RULES[style]
+            custom_avoid = [x for x in (s.get("avoid") or []) if x and not (style == "photo" and "写实" in x)]
+            merged_avoid = list(dict.fromkeys([*base_avoid, *custom_avoid]))
+            lines += [f"风格：{rule}", "避免：" + "、".join(merged_avoid)]
         extra = clean_extra(extra, about_her=shot != "scene")
         if extra:
-            lines.append(f"情境补充（只描述在做什么、在哪里；长相和画风以上面为准）：{extra}")
+            lines.append(f"情境补充（描述在做什么、在哪里、表情动作；基本设定和画风以上面为准）：{extra}")
         if style in FINAL:
             lines.append(FINAL[style])               # last, so it is what the model reads last
         return "\n".join(lines)
@@ -256,16 +382,17 @@ def scene_for_eve(db, mode: str = "current", life_event_id: int | None = None, i
 def _scene(db, mode: str, life_event_id: int | None, imagined: str | None, recent_hours: float) -> dict[str, Any]:
     from ai.life_store import LifeStore
     store = LifeStore(db)
+    name = VisualIdentityManager(db).name()
     now = parse_time(db.now())
     if mode == "life_event":
         event = store.event(life_event_id) if life_event_id else None
         if not event or event["status"] != "happened" or not event["is_virtual"] or parse_time(event["occurred_at"]) > now:
             raise SceneError("event_not_happened", "only a recorded, happened life event can be drawn as having happened")
         return {"kind": "life_event", "life_event_id": event["id"], "hypothetical": False,
-                "description": f"Violet {event['content']}（{event['occurred_at'][:10]} 发生过的事）"}
+                "description": f"{name} {event['content']}（{event['occurred_at'][:10]} 发生过的事）"}
     if mode == "hypothetical":
         text = (imagined or "").strip()[:120] or "一个安静的日常时刻"
-        return {"kind": "hypothetical", "life_event_id": None, "hypothetical": True, "description": f"Violet {text}"}
+        return {"kind": "hypothetical", "life_event_id": None, "hypothetical": True, "description": f"{name} {text}"}
     if mode != "current":
         raise SceneError("invalid_scene", f"unknown scene mode {mode!r}")
     recent = [e for e in store.recent_happened(days=recent_hours / 24)
@@ -273,18 +400,17 @@ def _scene(db, mode: str, life_event_id: int | None, imagined: str | None, recen
     if recent:
         event = recent[-1]
         return {"kind": "life_event", "life_event_id": event["id"], "hypothetical": False,
-                "description": f"Violet 刚才{event['content']}"}
-    threads = store.threads(["active"])
-    if threads:
-        thread = threads[-1]
-        return {"kind": "current_thread", "life_event_id": None, "hypothetical": False, "thread_id": thread["id"],
-                "description": f"Violet 正在{thread['title']}（进行中，还没有完成）"}
+                "description": f"{name} 刚才{event['content']}"}
     return {"kind": "hypothetical", "life_event_id": None, "hypothetical": True,
-            "description": "Violet 在一个安静的日常时刻（没有记录的具体活动，这是想象的画面）"}
+            "description": f"{name} 在一个安静的日常时刻（没有记录的具体活动，这是想象的画面）"}
 
 
-def caption_for(scene: dict[str, Any] | None) -> str:
-    base = CAPTION_AI if image_style() == "illustration" else CAPTION_AI_PHOTO
+def caption_for(scene: dict[str, Any] | None, *, core=None) -> str:
+    style = image_style()
+    if _image_ai_disclosure(core):
+        base = CAPTION_AI if style == "illustration" else CAPTION_AI_PHOTO
+    else:
+        base = CAPTION_ILLUSTRATION if style == "illustration" else CAPTION_ANIME if style == "anime" else CAPTION_PHOTO
     if scene and scene.get("hypothetical"):
         return f"{base}（想象的画面）"
     return base

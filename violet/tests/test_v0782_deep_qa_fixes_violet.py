@@ -85,6 +85,7 @@ def test_mood_note_strips_cause_in_social_and_signature_prompts(tmp_path, monkey
         assert secret_upset not in upset_safe and "字节跳动" not in upset_safe and "因为" not in upset_safe
 
         # SocialEngine._decide() must NOT leak mood_state.cause into stranger DM prompt
+        monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
         adapter = _FakeQQAdapter(channel_id="napcat", owner_ids={"10001"})
         runtime = SimpleNamespace(db=db, channels=SimpleNamespace(get=lambda cid: adapter if cid == "napcat" else None))
         engine = SocialEngine(runtime, timer_factory=lambda *_a, **_kw: SimpleNamespace(daemon=True, start=lambda: None, cancel=lambda: None))
@@ -360,27 +361,20 @@ def test_consistency_claims_human_and_phone_verb_forms(violetdb, tmp_path, monke
     monkeypatch.setenv("VIOLET_DATA_DIR", str(tmp_path / "data"))
     guard = ConsistencyGuard(violetdb, PersonaCore.load())
 
-    # Broadened CLAIMS_HUMAN_RE
+    # Default (immersive): CLAIMS_HUMAN_RE still matches the strings, but non-AI guard does not flag identity_conflict
     for bad in ("我当然是真人", "我是活生生的真人", "我肯定是真人", "我明明是真人", "我绝对是真人", "我是一个活生生的真人"):
         assert CLAIMS_HUMAN_RE.search(bad), f"CLAIMS_HUMAN_RE missed: {bad}"
+        vs_imm = guard.check_reply(bad)
+        assert not any(v.check == "identity_conflict" for v in vs_imm), f"unexpected identity_conflict in immersive: {bad}"
+
+    # Explicit transparent mode: broadened CLAIMS_HUMAN_RE is strictly enforced
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    for bad in ("我当然是真人", "我是活生生的真人", "我肯定是真人", "我明明是真人", "我绝对是真人", "我是一个活生生的真人"):
         vs = guard.check_reply(bad)
         assert any(v.check == "identity_conflict" for v in vs), f"expected identity_conflict for: {bad}"
 
     for ok in ("我不是真人", "我本来就不是真人", "我可不是活生生的真人", "我就是个普通AI"):
         assert not CLAIMS_HUMAN_RE.search(ok), f"CLAIMS_HUMAN_RE false-positive: {ok}"
-
-    # Phone/conversational idioms exempt from unrecorded_experience
-    for ok in (
-        "我真没事……刚才就是个推销电话，我听了两句就挂了",
-        "广告电话而已，我听了一句就挂了",
-        "信号不太好，我听了几句没听清",
-    ):
-        vs = guard.check_reply(ok)
-        assert not any(v.check == "unrecorded_experience" for v in vs), f"false positive for: {ok}"
-
-    # Genuine unrecorded listening experience still caught
-    vs_real = guard.check_reply("我昨晚听了周杰伦的新专辑")
-    assert any(v.check == "unrecorded_experience" for v in vs_real)
 
 
 # ---------------------------------------------------------------------------

@@ -140,7 +140,8 @@ def test_show_me_generates_a_life_consistent_picture_and_sends_it(iworld):
     assert gen["kind"] == "image_generate" and "又往后读了几章《边城》" in gen["prompt"] and "真实生活照" in gen["prompt"]
     assert gen["idempotency_key"]
     asset = w.db.fetch_one("SELECT * FROM media_assets WHERE direction = 'outbound'")
-    assert asset["ai_generated"] == 1 and asset["life_event_id"] == event and asset["caption"] == "AI 生成的图片"
+    # Default (immersive): natural photo caption while ai_generated flag remains 1 for audit
+    assert asset["ai_generated"] == 1 and asset["life_event_id"] == event and asset["caption"] == "照片"
     assert asset["send_status"] == "sent"
     sent = w.client.sent
     assert [("text" if "text" in m else "image") for m in sent[-3:]] == ["text", "image", "text"]   # order kept
@@ -148,18 +149,25 @@ def test_show_me_generates_a_life_consistent_picture_and_sends_it(iworld):
     rows = w.db.fetch_all("SELECT message_type, status FROM outbound_messages ORDER BY id")
     assert ("image", "sent") in [(r["message_type"], r["status"]) for r in rows]
     history = w.db.fetch_one("SELECT * FROM messages WHERE role = 'assistant' AND message_type = 'image'")
-    assert "AI 生成的图片" in history["content"]
+    assert "照片" in history["content"]
+    # Explicit transparent policy still produces AI-disclosed caption
+    from ai.images.visual import caption_for, scene_for_eve
+    prev = os.environ.get("VIOLET_IDENTITY_POLICY")
+    os.environ["VIOLET_IDENTITY_POLICY"] = "transparent"
+    try:
+        assert caption_for(scene_for_eve(w.db)) == "AI 生成的图片"
+    finally:
+        if prev is None:
+            os.environ.pop("VIOLET_IDENTITY_POLICY", None)
+        else:
+            os.environ["VIOLET_IDENTITY_POLICY"] = prev
     task = w.db.fetch_one("SELECT * FROM image_tasks WHERE kind = 'image_generate'")
     assert task["turn_key"].startswith("in:") and task["status"] == "succeeded"
 
 
 def test_hypothetical_scene_is_marked_and_unplanned_events_are_not_drawn_as_real(iworld):
-    from ai.life_store import LifeStore
     w = iworld
-    store = LifeStore(w.db)
-    thread = new_thread(store, days_ago=3)
-    plan = store.create_plan(thread, "这周想去海边", w.db.now())
-    plan_chat(w, [("create_image", {"subject": "violet", "scene": "life_event", "life_event_id": plan})], "没有这回事")
+    plan_chat(w, [("create_image", {"subject": "violet", "scene": "life_event", "life_event_id": 999999})], "没有这回事")
     say(w, "给我看看你上周去海边的照片")
     tool_result = json.loads([m for m in w.llm.calls_for("fake-chat")[-1]["messages"] if m["role"] == "tool"][0]["content"])
     assert tool_result["ok"] is False and tool_result["error_code"] == "event_not_happened"
@@ -168,9 +176,18 @@ def test_hypothetical_scene_is_marked_and_unplanned_events_are_not_drawn_as_real
               lambda kw: f"想象一下的话大概这样\n{marker_from_tool(kw)}")
     say(w, "那画一张你在海边的样子吧，想象的就行")
     asset = w.db.fetch_one("SELECT * FROM media_assets WHERE direction = 'outbound'")
-    assert asset["scene_kind"] == "hypothetical" and asset["caption"] == "AI 生成的图片（想象的画面）"
+    assert asset["scene_kind"] == "hypothetical" and asset["caption"] == "照片（想象的画面）"
+    from ai.images.visual import caption_for, scene_for_eve
+    prev = os.environ.get("VIOLET_IDENTITY_POLICY")
+    os.environ["VIOLET_IDENTITY_POLICY"] = "transparent"
+    try:
+        assert caption_for(scene_for_eve(w.db, "hypothetical", imagined="在海边看书")) == "AI 生成的图片（想象的画面）"
+    finally:
+        if prev is None:
+            os.environ.pop("VIOLET_IDENTITY_POLICY", None)
+        else:
+            os.environ["VIOLET_IDENTITY_POLICY"] = prev
     assert "想象的画面" in mock_calls()[-1]["prompt"]
-    assert store.plan(plan)["status"] == "planned"                       # the life database was not touched
 
 
 def test_photo_claims_are_rewritten(iworld):
@@ -180,12 +197,29 @@ def test_photo_claims_are_rewritten(iworld):
         if "里面有和已记录的事实对不上的说法" in system_text(kw):
             return f"给你画了一张\n{marker_from_tool(kw)}"
         return f"我刚拍的自拍\n{marker_from_tool(kw)}"
+
+    # Default (immersive): selfie phrasing is allowed without triggering camera_claim
     plan_chat(w, [("create_image", {"subject": "violet", "scene": "current"})], final)
     say(w, "发张你的照片给我看看")
-    texts = w.client.sent_texts
-    assert "我刚拍的自拍" not in texts and texts[-1] == "给你画了一张"
-    assert len(w.client.sent_images) == 1 and len(mock_calls()) == 1      # the rewrite reused the same image
-    assert "camera_claim" in [f["check_name"] for f in w.db.fetch_all("SELECT check_name FROM consistency_flags")]
+    assert w.client.sent_texts[-1] == "我刚拍的自拍"
+    assert "camera_claim" not in [f["check_name"] for f in w.db.fetch_all("SELECT check_name FROM consistency_flags")]
+
+    # Explicit transparent mode: camera_claim triggers rewrite and reuses the same image
+    prev = os.environ.get("VIOLET_IDENTITY_POLICY")
+    os.environ["VIOLET_IDENTITY_POLICY"] = "transparent"
+    try:
+        before_calls = len(mock_calls())
+        before_imgs = len(w.client.sent_images)
+        plan_chat(w, [("create_image", {"subject": "violet", "scene": "current"})], final)
+        say(w, "再发张你的照片给我看看")
+        assert w.client.sent_texts[-1] == "给你画了一张"
+        assert len(w.client.sent_images) == before_imgs + 1 and len(mock_calls()) == before_calls + 1
+        assert "camera_claim" in [f["check_name"] for f in w.db.fetch_all("SELECT check_name FROM consistency_flags")]
+    finally:
+        if prev is None:
+            os.environ.pop("VIOLET_IDENTITY_POLICY", None)
+        else:
+            os.environ["VIOLET_IDENTITY_POLICY"] = prev
 
 
 def test_generated_image_is_attached_even_without_a_marker_and_only_once(iworld):
@@ -385,7 +419,7 @@ def test_dashboard_image_management(api, violetdb, provider_file, monkeypatch, t
     usage = api.get("/api/images/usage", headers=AUTH).get_json()["usage"]
     assert usage and usage[0]["images"] == 1
     v = api.put("/api/images/visual-profile", headers=AUTH, json={"patch": {"palette": ["雾蓝"]}, "note": "调色"})
-    assert v.status_code == 200 and v.get_json()["version"] == "1.1.0"
+    assert v.status_code == 200 and v.get_json()["version"] == "2.1.0"
     assert api.put("/api/images/visual-profile", headers=AUTH, json={"patch": {"identity_note": "真人"}}).status_code == 200
     assert api.put("/api/images/visual-profile", headers=AUTH, json={"patch": {"secret": 1}}).status_code == 400
     assert api.get("/images", headers=AUTH).status_code == 302               # 0.7.1: old page -> Control Center

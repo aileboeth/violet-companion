@@ -2,8 +2,9 @@
 就是没有任何身份，空白的记忆，慢慢养"; on a switch the memory can be kept or cleared).
 
   persona/templates/<key>.json     shipped templates (same format as persona_core.json; "blank": true = no identity)
-  <data>/control/persona_core.json the chosen persona (PersonaCore.load prefers it); absent = the shipped Violet
-  <data>/control/persona.json      which template, when, how the memory was handled
+  <data>/control/persona.json      which template, optional name_override, when, how the memory was handled
+  <data>/control/persona_core.json only for custom personas or admin hand-edited overrides (built-in templates load
+                                   live from persona/templates/<key>.json + name_override so updates take effect)
   <data>/control/persona-archive-<time>.json   what "clear the memory" removed (kept on the server, never deleted
                                    by Violet; the page says where it is)
 
@@ -15,12 +16,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import time
 from pathlib import Path
 from typing import Any
 
 from ai.settings import PROJECT_ROOT
+
+logger = logging.getLogger("violet.persona")
 
 TEMPLATE_DIR = PROJECT_ROOT / "persona" / "templates"
 # what "clear" empties, in this order (archived first)
@@ -32,8 +36,6 @@ MEMORY_TABLES = ("core_memories", "event_memories", "memory_revisions", "commitm
                  # 0.7.63: her mood kept its cause ("主人对你说了「…」" -- a quote from the cleared chat) and half-done
                  # tasks from before were still listed to the model
                  "mood_state", "task_sessions",
-                 # 2026-11-12: the memes the owner taught her (ai/memes.py)
-                 "owner_memes",
                  # 2026-11-26: interactive story arcs (ai/story_store.py)
                  "story_arcs")
 
@@ -130,9 +132,10 @@ def custom_saved() -> dict[str, Any] | None:
     if not path.is_file() and current()["template"] == "custom":
         path = active_path() or path                      # written before the copy existed
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return _unshackle_legacy_custom(data) if isinstance(data, dict) else None
 
 
 def custom_preview() -> dict[str, Any] | None:
@@ -146,8 +149,11 @@ def current() -> dict[str, Any]:
         info = json.loads((control_dir() / "persona.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         info = {}
-    return {"template": info.get("template") or ("custom" if active_path() else "violet"),
-            "switched_at": info.get("switched_at"), "memory": info.get("memory"), "archive": info.get("archive")}
+    out = {"template": info.get("template") or ("custom" if active_path() else "violet"),
+           "switched_at": info.get("switched_at"), "memory": info.get("memory"), "archive": info.get("archive")}
+    if info.get("name_override"):
+        out["name_override"] = str(info["name_override"])
+    return out
 
 
 def _info() -> dict[str, Any]:
@@ -310,8 +316,8 @@ LIST_FIELDS = ("personality", "communication_habits", "values", "flaws")
 
 def custom(db, fields: dict[str, Any], memory: str) -> dict[str, Any]:
     """The admin's own persona (2026-10-29): name, a line about her days, lists of personality / habits / values /
-    flaws / interests. The safety parts (no invented family, job, school; not claiming to be human) come from the
-    shipped persona and cannot be edited here."""
+    flaws / interests. Does not inherit Violet's default living_constraints or forbidden_backstory so custom
+    personas are free to define their own family, school, job, and life background."""
     if memory not in ("keep", "clear"):
         raise ValueError("记忆要选“保留”或“清除”")
     name = str(fields.get("name") or "").strip()[:20]
@@ -323,7 +329,6 @@ def custom(db, fields: dict[str, Any], memory: str) -> dict[str, Any]:
         if isinstance(raw, str):
             raw = raw.splitlines()
         return [str(x).strip()[:120] for x in raw if str(x).strip()][:limit]
-    base = json.loads((TEMPLATE_DIR / "violet.json").read_text(encoding="utf-8"))
     # the life engine knows reading / music / notes: an interest that is one of these drives her virtual days
     def key_of(label: str, index: int, taken: set[str]) -> str:
         for key, words in (("reading", ("书", "读", "小说")), ("music", ("音乐", "歌", "曲")), ("notes", ("记", "写", "日记"))):
@@ -337,11 +342,10 @@ def custom(db, fields: dict[str, Any], memory: str) -> dict[str, Any]:
         interests.append({"key": key, "label": label})
     data = {"_title": "自定义人设", "_summary": str(fields.get("summary") or "").strip()[:60], "version": "1.0.0",
             "identity": {"name": name, "self_description": str(fields.get("self_description") or "").strip()[:200],
-                         "virtual_declaration": f"{name}是一个虚构的角色。生活是系统里记录的虚拟日常；不冒充现实中的真人，"
-                                                "也不声称有记录之外的经历。"},
+                         "virtual_declaration": f"{name}是一个虚构的角色，过着系统里记录的日常。"},
             **{k: items(k) for k in LIST_FIELDS}, "long_term_interests": interests,
-            "living_constraints": base.get("living_constraints") or [],
-            "forbidden_backstory": base["forbidden_backstory"],
+            "living_constraints": [],
+            "forbidden_backstory": {"patterns": []},
             "immutable": []}
     if not any(data[k] for k in LIST_FIELDS):
         raise ValueError("性格、说话习惯这些至少写一条")
@@ -371,7 +375,7 @@ def _kept_relationship() -> dict[str, Any]:
 RELATIONSHIPS = {
     "close": ("亲近（默认）", "你们很熟、很亲近；亲密程度跟着聊天慢慢来，不挑明是什么关系。"),
     "friend": ("朋友", "你们是好朋友：自在、真诚，会互相吐槽、互相帮忙；不撒娇，不暧昧。"),
-    "partner": ("恋人", "你们是恋人：会想念、会撒娇、偶尔吃点小醋，亲密但不让对方有压力，也不要求对方只陪你。"),
+    "partner": ("恋人", "你们是恋人：会想念、会撒娇、偶尔吃点小醋，亲密自然。"),
     "daughter": ("女儿", "你是对方的女儿：信任、依赖对方，会撒娇，会跟对方分享学到的新东西和小烦恼，偶尔调皮；"
                          "对方的话你会认真听，但你也有自己的想法。"),
     "creator": ("开发者", "对方是创造和开发你的人：会改你的设定、测试你的功能、给你加新能力。你可以坦诚地和对方聊"
@@ -386,15 +390,12 @@ PERSONA_KIND = "persona"          # 2026-11-12: the relationship comes with the 
 
 
 def persona_data(channel: str | None = None) -> dict[str, Any]:
-    """The persona file of this channel as a dict ({} when unreadable)."""
-    path = core_path(channel) or TEMPLATE_DIR / "violet.json"
+    """The resolved persona dict of this channel ({} when unreadable)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
+        data, _digest = resolve_persona(channel)
+        return data if isinstance(data, dict) else {}
+    except Exception:                                        # noqa: BLE001
         return {}
-    return enrich_builtin_story_fields(data, channel)
 
 
 def own_relation(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -615,17 +616,93 @@ def template_key(channel: str | None = None) -> str:
     return str(current().get("template") or "violet")
 
 
-# Canonical SHA256 hashes of v0.7.82 shipped template copies (full file & daily blocks) so existing installs
-# automatically receive safe upgrades for unmodified copies while preserving custom user edits verbatim.
+# Canonical SHA256 hashes of all historical shipped template copies (full file & daily blocks) so existing
+# servers automatically migrate unmodified frozen copies to live built-in templates while preserving any admin
+# hand-edited overrides verbatim.
 _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
-    "quiet": frozenset({"ae952f0cc6c09a618c2e469d237450c35ae7975a46b85a3ff861cca24b170d7f"}),
-    "stepsister": frozenset({"d80f376e6705589bb9ef957b1897aa230c186c2c5c3f55c92706b0ded970a552"}),
-    "childhood": frozenset({"40719e99f1a8b2a1f301f0dac3fc20772c6d0351d99def1dfcf944b1286ae9ec"}),
-    "junior": frozenset({"4c904ec92a9898b4e52cc1aa77471162b3a013580ca2e2055012a6d42055800d"}),
-    "violet": frozenset({"63df21b0ec09cc30c4778f7c6328a5dc981a7721ef4bd96ef3196b53ac737127"}),
-    "calm": frozenset({"3aea0bcb4d1fcc6c00d7d5d05151357ac81ef3321838ed182165aba1cf10bd4f"}),
-    "gentle": frozenset({"22c974750c800c3b3c4d8b34ee954c4cf26686de1af819cba4927f7610b526d7"}),
-    "genki": frozenset({"21163f7c8b1fc7fd2b70abc18641853f23dcb63eeba58a1ebb300b2cbc488c73"}),
+    "ai": frozenset({
+        "867585abe6572c2ae47098d99590667c12df2bda26bb7ca77f993f0c89ce25c1",
+        "b96792256b2a03b184e8c250741f07af586d10d6cbb3d12c8d9c21d2b2237689",
+    }),
+    "blank": frozenset({
+        "6639644d18047faec1d1380da40fce79f90888d5452088ec4ee8c31df1e0835b",
+        "ebea19a4be02566286c80b31598fa2016efc9138e274a366ff72f1adeb7d26b5",
+    }),
+    "calm": frozenset({
+        "3aea0bcb4d1fcc6c00d7d5d05151357ac81ef3321838ed182165aba1cf10bd4f",
+        "891bfbb1dc1ad5ec0b7476196dbc9ab2acf405d8d7128a919de3423f333a55ed",
+        "a8e7c180e4ac0258a57fb94538102c5c196745e0be39d543c58281f763960c94",
+        "d14ae945a90f66603f1a78c10a079018d641d4adf71810e4510babe801df647d",
+    }),
+    "childhood": frozenset({
+        "153ec603233996690b48e598553eda8a465dd8a5f9402d859c0785c19d914eef",
+        "40719e99f1a8b2a1f301f0dac3fc20772c6d0351d99def1dfcf944b1286ae9ec",
+        "5a9bf022b2378eb88d7555384b4b4a46c5660f79f9f02675cda337c4c8404f24",
+        "60e5e45f70a2faaaaef42864045927f1b61d00a5b83370cf5603547089fdc127",
+        "8e3d7c085d1bb45b8ad502f4b109dc5220f2b5e21c65a1034d8ae248c39e60a6",
+        "ba5f0028fc961778c83dd70a04ad83e523599df45d2ec1a771b0480c06059a2e",
+        "ca0e8e7528d1642deb9b636661a7b5557c5f760f80d7060a3ed50ac973493193",
+        "fd884bd52635ddbafa6233a5c0716f62201fa2ce1cd25828acbb798c5c508a2e",
+    }),
+    "dafeiyu": frozenset({
+        "01d738ece7832e312044d8d60e073ebd457c56bce9a44488bf7bfe2b853cdd20",
+        "aebae9b5c24a1f49800f1cdec928d928e1e88512fc7bec27174f74b6ce9b7791",
+        "c5c4acf61d0b1516fa05a28796c5ac75912d0e8f313dd6b4c4b11bfa49161ac6",
+    }),
+    "genki": frozenset({
+        "21163f7c8b1fc7fd2b70abc18641853f23dcb63eeba58a1ebb300b2cbc488c73",
+        "46cf38522c08811f713bb4e041f818ae2b228f16c91bbca8d03f9bc8e655439f",
+        "c5a219b295fe4bd0ee5449198f26fdcdc2cbb8769c1b1a2d35717384adc03256",
+        "ffc0c34797992e443e20352cdca96be4afa9f285ac04d1ed32b29b3af6bee70b",
+    }),
+    "gentle": frozenset({
+        "22c974750c800c3b3c4d8b34ee954c4cf26686de1af819cba4927f7610b526d7",
+        "77dbcce2932f2771876cbf567a726944c725706118d6b4436973ff52fa00ae9c",
+        "a778c3adf4cb2aec769fa839513554cfa07874f2062f93cb2900d32178464b81",
+        "aefe7a88ac2631f6f5035a3d3613615fd6aa7454a7b49adb9e5198280bda0fb2",
+    }),
+    "junior": frozenset({
+        "3556daa97542d9f319b353e1e3e80fa8bc0ecc0fdb8284c4bb5c4620ae86c8ea",
+        "36e0cc6a2ef99d4cbb70c17bc4fa1b3d2b9d258b6986899fe3f32e989a4ba264",
+        "3b858d454f56562bf4ea384894cae93411273b6d46982936adb19750f68f4d09",
+        "4c904ec92a9898b4e52cc1aa77471162b3a013580ca2e2055012a6d42055800d",
+        "6e1f9793a12148803c6ab1df143060d2820cbf393c43907ab35c4346364baaea",
+        "77f8c1c704ddeaf230efb973bfabc98efd2c721852e5a48bf7054516e8a5c581",
+        "f1de0a89b37f8d59c53f6ec3f38773871552a6ccd7a2f9506e1ef474b3fa6333",
+        "f4a5fdda0955f1ec4add78685d4c27b5f34d972977754ab571469b2706000f25",
+    }),
+    "quiet": frozenset({
+        "2a247a364129532cbb59e5e0549751681c1145a9b546cd0f9d3a1a8cecf5c047",
+        "39f8a07c26b052679a1a77635a296a5ad30002830d7ab5f70301797bc948ac4e",
+        "6d1643ada38f419c3af26a6d124771e7f7e377e52addce0022695332ee59e333",
+        "934ec69ffd4816f28f6d91ca1d0488b8db473fec0400645ee225981f60c2d94d",
+        "aa7acfbd3b5571d284e2318e9561458eb7ec117a1e73dc4e9772a87c52013bb4",
+        "ae952f0cc6c09a618c2e469d237450c35ae7975a46b85a3ff861cca24b170d7f",
+        "b55f04d31c94562f4b6fcf48279de76c961e50fbbaa102907021e1f9d2b393ac",
+        "bc66d8babb9407eee6db80433462e00271fe508185c0e87c5e88d5f92109aa36",
+        "cd01bf86a587c893b60e9512c70a988fcf4844321259225235c97cbc75412f53",
+        "ff1ba11fd026d57d9300e394e8e9e488bbd64c99212b5be652a1abefa34ff28d",
+    }),
+    "stepsister": frozenset({
+        "058a7a3ed038f188124d9ad2b2303122682611682c811bdc7d6a3bc40108da8d",
+        "458b0b49d9f0bbc6b2ff5ce6877d0c2c736c4e0feabf96c416bb105c79e66092",
+        "58387004c0140fda499aeaf1d67d7bc4c5d6ffec5e94fba27fe5d7fbd1c72e97",
+        "6fdac7aee62c46e3fd2fa0137720c94f15503cd5f163c01be288b318c603c746",
+        "7c88d93888fd6039aa4a919d1a7869472c2f4b9e8f51d53d011b380490ca2445",
+        "8301aaa2b96db846ee904cffdacdc58baefa1a66c7804d17b863857cee7c5380",
+        "88b2db6c2514963ab4ca02d2239e12372600e948082723d482e818dbaa391170",
+        "9d06707ba1b240875c639380470296cb217ace84a3e2b0e1bf7263d6f336dd70",
+        "d80f376e6705589bb9ef957b1897aa230c186c2c5c3f55c92706b0ded970a552",
+    }),
+    "violet": frozenset({
+        "0072bfdb01699169e043df5458a3d3fd5ca3dca8706cd9e47d2cd745cfdad22e",
+        "58e0a64d5df9da3726b2b6336b74167a7f9616ca323bc37f8e2a1e5a63bd7ad4",
+        "63df21b0ec09cc30c4778f7c6328a5dc981a7721ef4bd96ef3196b53ac737127",
+        "67ccbdfe162f0f6dde05a69cc4d2d6bf6d2d7c9e542f44892d73275bde0b705b",
+        "7cbf6e8e44f7e524c7371810f2a94b921d0a0c5157cb934b29668e2b8023be13",
+        "867931f7304a1002f216efd5c70187c7b09bdcb77c9b7de704662b7aa7368182",
+        "d215278ce5d61f06dc1ba24a1a6d3d621603f14d94403971bd90670c4452dc7f",
+    }),
 }
 _LEGACY_SHIPPED_DAILY_SHA256: dict[str, frozenset[str]] = {
     "quiet": frozenset({"974a619891d5edb381f958e1741e2cb743664ef2aaa1a291db95289f40c9f0d9"}),
@@ -633,6 +710,14 @@ _LEGACY_SHIPPED_DAILY_SHA256: dict[str, frozenset[str]] = {
     "childhood": frozenset({"9808f3936aaa2f546c5fb31c18762a85f49c7bf87012bd8190aa50801e24677d"}),
     "junior": frozenset({"bc8e07786732482888ea8bad94c54ab47e75124e124b6b50d3bc8fc9e01a9625"}),
 }
+# Legacy default violet.json constraints previously copied verbatim into custom personas by custom()
+_LEGACY_VIOLET_FORBIDDEN_SHA256: frozenset[str] = frozenset({
+    "250b52eb33b4815b142811e8a5a418e5d0feed13f35fe3dc7ae595267c55ce34",
+    "b0fa5f8ece36c4571e5683bbe00480b90f6e2fce6b675e2652ec1a974e80a13d",
+})
+_LEGACY_VIOLET_LIVING_SHA256: frozenset[str] = frozenset({
+    "97baec1171cbd32073570a0b32d85747d30499534e9336563de0bff1b9938761",
+})
 _BACKFILL_FIELDS = (
     "origin",
     "story_seeds",
@@ -644,9 +729,14 @@ _BACKFILL_FIELDS = (
 
 
 def _canonical_sha256(obj: Any, *, old_name: str = "", new_name: str = "") -> str:
-    raw = json.dumps(obj, ensure_ascii=False)
-    if old_name and new_name and old_name != new_name:
-        obj = json.loads(raw.replace(old_name, new_name))
+    if old_name != new_name:
+        raw = json.dumps(obj, ensure_ascii=False)
+        if old_name and new_name:
+            obj = json.loads(raw.replace(old_name, new_name))
+        else:
+            obj = json.loads(raw)
+        if isinstance(obj, dict) and isinstance(obj.get("identity"), dict):
+            obj["identity"]["name"] = new_name
     canonical = json.dumps(obj, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -655,7 +745,159 @@ def _copy_with_rename(val: Any, *, shipped_name: str, cur_name: str) -> Any:
     raw = json.dumps(val, ensure_ascii=False)
     if shipped_name and cur_name and shipped_name != cur_name:
         raw = raw.replace(shipped_name, cur_name)
-    return json.loads(raw)
+    out = json.loads(raw)
+    if cur_name and isinstance(out, dict) and isinstance(out.get("identity"), dict):
+        out["identity"]["name"] = cur_name
+    return out
+
+
+def _apply_name_override(data: dict[str, Any], name_override: str) -> dict[str, Any]:
+    clean = str(name_override or "").strip()[:20]
+    if not clean:
+        return data
+    default = str((data.get("identity") or {}).get("name") or "")
+    out = _copy_with_rename(data, shipped_name=default, cur_name=clean)
+    if isinstance(out, dict):
+        out.setdefault("identity", {})["name"] = clean
+    return out
+
+
+def _unshackle_legacy_custom(data: dict[str, Any]) -> dict[str, Any]:
+    """Detach legacy violet.json forbidden_backstory/living_constraints auto-copied into old custom personas."""
+    if not isinstance(data, dict) or data.get("custom_constraints"):
+        return data
+    out = data
+    fb = data.get("forbidden_backstory")
+    if isinstance(fb, dict) and _canonical_sha256(fb) in _LEGACY_VIOLET_FORBIDDEN_SHA256:
+        out = dict(out)
+        out["forbidden_backstory"] = {"patterns": []}
+    lc = data.get("living_constraints")
+    if isinstance(lc, list) and _canonical_sha256(lc) in _LEGACY_VIOLET_LIVING_SHA256:
+        out = dict(out) if out is data else out
+        out["living_constraints"] = []
+    return out
+
+
+def _is_known_shipped_copy(
+    key: str,
+    local_data: dict[str, Any],
+    shipped: dict[str, Any],
+    *,
+    cur_name: str,
+    shipped_name: str,
+) -> bool:
+    norm_sha = _canonical_sha256(local_data, old_name=cur_name, new_name=shipped_name)
+    if norm_sha == _canonical_sha256(shipped):
+        return True
+    return norm_sha in _LEGACY_SHIPPED_FILE_SHA256.get(key, frozenset())
+
+
+def _backup_legacy_core(path: Path) -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = control_dir() / f"persona-legacy-backup-{stamp}.json"
+    idx = 1
+    while dest.exists():
+        dest = control_dir() / f"persona-legacy-backup-{stamp}-{idx}.json"
+        idx += 1
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.write_bytes(path.read_bytes())
+    os.replace(tmp, dest)
+    return dest
+
+
+def _maybe_migrate_legacy_copy() -> Path | None:
+    """Idempotently migrate an unmodified frozen <data>/control/persona_core.json copy of a built-in template
+    to Live Reference mode: back it up first, preserve any custom name in persona.json['name_override'], then
+    remove the frozen copy. Hand-edited copies are never overwritten."""
+    local = active_path()
+    if local is None:
+        return None
+    info = _info()
+    key = str(info.get("template") or "")
+    if not key or key == "custom":
+        return None
+    tpl_path = TEMPLATE_DIR / f"{key}.json"
+    if not tpl_path.is_file():
+        return None
+    try:
+        local_data = json.loads(local.read_text(encoding="utf-8"))
+        shipped = json.loads(tpl_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(local_data, dict) or not isinstance(shipped, dict):
+        return None
+    shipped_name = str((shipped.get("identity") or {}).get("name") or "")
+    cur_name = str((local_data.get("identity") or {}).get("name") or "")
+    if not _is_known_shipped_copy(key, local_data, shipped, cur_name=cur_name, shipped_name=shipped_name):
+        return None
+    try:
+        backup = _backup_legacy_core(local)
+        if cur_name and cur_name != shipped_name:
+            info["name_override"] = cur_name
+            _write(control_dir() / "persona.json", info)
+        local.unlink(missing_ok=True)
+        logger.info("[persona] migrated unmodified built-in copy %r to live template (backup=%s)", key, backup.name)
+        return backup
+    except OSError:
+        logger.exception("[persona] failed to migrate unmodified built-in copy %r", key)
+        return None
+
+
+def override_status() -> dict[str, Any]:
+    """Report whether the active main built-in persona has a hand-edited local override file."""
+    _maybe_migrate_legacy_copy()
+    local = active_path()
+    info = _info()
+    key = str(info.get("template") or ("custom" if local else "violet"))
+    if not key or key == "custom":
+        return {"local_override": False, "shipped_version": None, "local_version": None}
+    tpl_path = TEMPLATE_DIR / f"{key}.json"
+    if not tpl_path.is_file():
+        return {"local_override": False, "shipped_version": None, "local_version": None}
+    try:
+        shipped = json.loads(tpl_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        shipped = {}
+    shipped_ver = str(shipped.get("version") or "") or None
+    if local is None:
+        return {"local_override": False, "shipped_version": shipped_ver, "local_version": shipped_ver}
+    try:
+        local_data = json.loads(local.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        local_data = {}
+    local_ver = str(local_data.get("version") or "") or None
+    return {"local_override": True, "shipped_version": shipped_ver, "local_version": local_ver}
+
+
+def sync_builtin_template() -> dict[str, Any]:
+    """Explicit admin action: back up a hand-edited <data>/control/persona_core.json and sync to live template."""
+    info = _info()
+    key = str(info.get("template") or "")
+    if not key or key == "custom":
+        raise ValueError("当前不是内置模板，无法同步")
+    tpl_path = TEMPLATE_DIR / f"{key}.json"
+    if not tpl_path.is_file():
+        raise ValueError("没有找到对应的内置模板")
+    local = active_path()
+    if local is None:
+        return {"backup": None, "synced": False, "template": key, **override_status()}
+    try:
+        local_data = json.loads(local.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        local_data = {}
+    try:
+        shipped = json.loads(tpl_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        shipped = {}
+    backup = _backup_legacy_core(local)
+    shipped_name = str((shipped.get("identity") or {}).get("name") or "") if isinstance(shipped, dict) else ""
+    cur_name = str((local_data.get("identity") or {}).get("name") or "") if isinstance(local_data, dict) else ""
+    if cur_name and cur_name != shipped_name:
+        info["name_override"] = cur_name
+        _write(control_dir() / "persona.json", info)
+    local.unlink(missing_ok=True)
+    return {"backup": str(backup), "synced": True, "template": key, **override_status()}
 
 
 def enrich_builtin_story_fields(data: dict[str, Any], channel: str | None = None) -> dict[str, Any]:
@@ -666,12 +908,12 @@ def enrich_builtin_story_fields(data: dict[str, Any], channel: str | None = None
     - Partially customized copies keep every user edit verbatim: missing fields (`origin`, `story_seeds`,
       `story_ceiling`, `life_interests`, `daily_quiet_probability`, `daily`) are backfilled, and an unmodified legacy
       `daily` block is upgraded while any customized `daily` block is never overwritten.
-    - Never touches custom / blank / ai / whole-prompt personas.
+    - Never touches custom personas.
     """
-    if not isinstance(data, dict) or data.get("blank") or data.get("kind") == "ai" or data.get("prompt_text"):
+    if not isinstance(data, dict):
         return data
     key = template_key(channel)
-    if not key or key in ("custom", "blank", "ai"):
+    if not key or key == "custom":
         return data
     tpl_path = TEMPLATE_DIR / f"{key}.json"
     if not tpl_path.is_file():
@@ -682,16 +924,17 @@ def enrich_builtin_story_fields(data: dict[str, Any], channel: str | None = None
         return data
     if not isinstance(shipped, dict):
         return data
+    shipped_name = str((shipped.get("identity") or {}).get("name") or "")
+    cur_name = str((data.get("identity") or {}).get("name") or "")
+    if _is_known_shipped_copy(key, data, shipped, cur_name=cur_name, shipped_name=shipped_name):
+        return _copy_with_rename(shipped, shipped_name=shipped_name, cur_name=cur_name)
+    if data.get("blank") or data.get("kind") == "ai" or data.get("prompt_text"):
+        return data
     if (
         str(data.get("version") or "") == str(shipped.get("version") or "")
         and all(f in data for f in _BACKFILL_FIELDS if f in shipped)
     ):
         return data
-    shipped_name = str((shipped.get("identity") or {}).get("name") or "")
-    cur_name = str((data.get("identity") or {}).get("name") or "")
-    legacy_files = _LEGACY_SHIPPED_FILE_SHA256.get(key)
-    if legacy_files and _canonical_sha256(data, old_name=cur_name, new_name=shipped_name) in legacy_files:
-        return _copy_with_rename(shipped, shipped_name=shipped_name, cur_name=cur_name)
     out = dict(data)
     for field in _BACKFILL_FIELDS:
         if field not in out and field in shipped:
@@ -708,24 +951,70 @@ def enrich_builtin_story_fields(data: dict[str, Any], channel: str | None = None
 
 
 def core_path(channel: str | None) -> Path | None:
-    """The persona file this channel uses: its own template / the custom copy, else the main one (None = shipped)."""
+    """The persona file this channel uses: its own template / the custom copy, else the main one
+    (None = shipped persona_dir()/persona_core.json for default violet)."""
     if channel:
         template = (channel_map().get(channel) or {}).get("template")
         if template == "custom" and (control_dir() / CUSTOM_COPY).is_file():
             return control_dir() / CUSTOM_COPY
         if template and (TEMPLATE_DIR / f"{template}.json").is_file():
             return TEMPLATE_DIR / f"{template}.json"
-    return active_path()
+    _maybe_migrate_legacy_copy()
+    local = active_path()
+    if local is not None:
+        return local
+    info = _info()
+    main_key = str(info.get("template") or "")
+    if main_key == "custom" and (control_dir() / CUSTOM_COPY).is_file():
+        return control_dir() / CUSTOM_COPY
+    if main_key and main_key != "violet" and (TEMPLATE_DIR / f"{main_key}.json").is_file():
+        return TEMPLATE_DIR / f"{main_key}.json"
+    return None
+
+
+def resolve_persona(channel: str | None = None) -> tuple[dict[str, Any], str]:
+    """Single source of truth for resolving (data, sha256) for `channel` (or main persona).
+
+    Handles Live Reference for built-in templates + name_override, automatic safe migration of unmodified
+    legacy copies, legacy custom persona unshackling, and lossless backfill for hand-edited overrides.
+    """
+    from ai.persona import persona_dir
+    chosen = core_path(channel)
+    has_channel_tpl = bool(channel and (channel_map().get(channel) or {}).get("template"))
+    if chosen is not None:
+        raw = chosen.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        raw_digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    else:
+        default_path = persona_dir() / "persona_core.json"
+        if not default_path.is_file():
+            default_path = TEMPLATE_DIR / "violet.json"
+        raw = default_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        raw_digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    if not isinstance(data, dict):
+        return {}, raw_digest
+
+    before = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    key = template_key(channel)
+    if key == "custom" or (chosen is not None and chosen.name == CUSTOM_COPY):
+        data = _unshackle_legacy_custom(data)
+    elif not has_channel_tpl and active_path() is None:
+        override_name = str(_info().get("name_override") or "").strip()
+        if override_name:
+            data = _apply_name_override(data, override_name)
+    elif not has_channel_tpl and active_path() is not None:
+        data = enrich_builtin_story_fields(data, channel)
+
+    after = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    digest = raw_digest if after == before else hashlib.sha256(after.encode("utf-8")).hexdigest()
+    return data, digest
 
 
 def in_effect(channel: str | None = None, db=None) -> dict[str, Any]:
     """What a channel really uses now (2026-11-01, user: 切换过人设之后也不显示，我也不知道还有没有生效): the
     persona's name, the relationship and the call, after the channel's own choices and the main ones are merged."""
-    path = core_path(channel) or TEMPLATE_DIR / "violet.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
+    data = persona_data(channel)
     ident = data.get("identity") or {}
     title = data.get("_title") or ident.get("name") or "人设"
     name = ident.get("name") or ""
@@ -753,27 +1042,31 @@ def in_effect(channel: str | None = None, db=None) -> dict[str, Any]:
 
 
 def switch(db, key: str, memory: str, name: str | None = None) -> dict[str, Any]:
-    """Use template `key`; memory "keep" | "clear". name: the blank persona's name (optional)."""
+    """Use built-in template `key` in Live Reference mode; memory "keep" | "clear".
+    `name` (optional) is saved in persona.json['name_override'] instead of freezing a full JSON copy."""
     if memory not in ("keep", "clear"):
         raise ValueError("记忆要选“保留”或“清除”")
     path = TEMPLATE_DIR / f"{key}.json"
     if not key.replace("-", "").replace("_", "").isalnum() or not path.is_file():
         raise ValueError("没有这个人设模板")
     data = json.loads(path.read_text(encoding="utf-8"))
-    if name:
-        name = name.strip()[:20]
-        default = str((data.get("identity") or {}).get("name") or "")
-        if default and default != name:                 # her name is written inside her texts too
-            data = json.loads(json.dumps(data, ensure_ascii=False).replace(default, name))
-        data.setdefault("identity", {})["name"] = name
+    default_name = str((data.get("identity") or {}).get("name") or "")
+    clean_name = str(name or "").strip()[:20]
+    name_override = clean_name if (clean_name and clean_name != default_name) else None
     rec = _records_for_switch(db, key, memory)
-    if key == "violet" and not name:
-        (control_dir() / "persona_core.json").unlink(missing_ok=True)      # back to the shipped (updated) Violet
-    else:
-        _write(control_dir() / "persona_core.json", data)
+    # Live Reference: remove any stale frozen built-in copy so future template updates take effect automatically
+    (control_dir() / "persona_core.json").unlink(missing_ok=True)
     # 2026-11-12: a persona with its own relationship does not keep the one chosen before (nor its call)
     kept = {} if own_relation(data) else _kept_relationship()
-    info = {"template": key, "switched_at": db.now(), "memory": memory, "archive": rec["archive"],
-            "store": rec["store"], **kept}
+    info: dict[str, Any] = {
+        "template": key,
+        "switched_at": db.now(),
+        "memory": memory,
+        "archive": rec["archive"],
+        "store": rec["store"],
+        **kept,
+    }
+    if name_override:
+        info["name_override"] = name_override
     _write(control_dir() / "persona.json", info)
     return {**info, "removed": rec["removed"], "records": rec["records"], "took_over": rec["took_over"]}

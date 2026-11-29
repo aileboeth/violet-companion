@@ -19,7 +19,6 @@ from tests.fakes import FakeLLM, default_responders, install_fake_llm
 @pytest.fixture()
 def isolated_data(tmp_path, monkeypatch):
     import ai.control_config as cc
-    from ai import memes
 
     saved = dict(os.environ)
     data_dir = tmp_path / "data"
@@ -28,14 +27,12 @@ def isolated_data(tmp_path, monkeypatch):
     cc._ORIGINALS.clear()
     cc._DEFAULT_STORE = None
     cc._CHECKED_INSTALLER_V1.clear()
-    memes._INDEX.stamp = None
     yield data_dir
     os.environ.clear()
     os.environ.update(saved)
     cc._ORIGINALS.clear()
     cc._DEFAULT_STORE = None
     cc._CHECKED_INSTALLER_V1.clear()
-    memes._INDEX.stamp = None
 
 
 def _load_template(key: str) -> dict:
@@ -89,9 +86,10 @@ def test_quiet_template_tone_safety_daily_and_interests():
     assert any("当真" in ex for ex in q["examples"])
 
     avoid = "".join(q["avoid"])
-    assert len(q["avoid"]) >= 4
-    for redline in ("按现在的阶段来", "伤害自己", "疏远", "不查看、不删改", "道歉并停下来"):
-        assert redline in avoid, redline
+    assert len(q["avoid"]) >= 2
+    assert "按现在的阶段来" in avoid and "执念与占有欲" in avoid
+    for preachy in ("疏远", "不查看、不删改", "道歉并停下来"):
+        assert preachy not in avoid, preachy
 
     # long_term_interests moved off knitting and fully covered by life_interests
     interest_keys = [i["key"] for i in q["long_term_interests"]]
@@ -343,35 +341,9 @@ def test_daily_life_filters_upbeat_and_outing_items_during_active_drama_arc(isol
 # 5. LifeEngine per-persona life_interests & install/persona RNG salting
 # ---------------------------------------------------------------------------
 
-def test_life_engine_per_persona_life_interests_and_seeded_uniqueness(isolated_data, violetdb, monkeypatch):
+def test_daily_life_terms_recognizes_persona_items(isolated_data, violetdb):
     from ai import persona_templates as pt
     from ai.daily_life import life_terms
-    from ai.life_engine import LifeEngine
-    from ai.life_store import LifeStore
-    from ai.persona import life_config
-
-    monkeypatch.setenv("VIOLET_LIFE_ENGINE", "1")
-    tz = timezone(timedelta(hours=8))
-
-    for key, expected_keys in (
-        ("quiet", {"notes", "quiet_reading", "recommended"}),
-        ("stepsister", {"cooking", "tidying", "photos", "drama"}),
-        ("childhood", {"games", "sports", "old_movies", "old_things"}),
-        ("junior", {"club", "notes", "practice", "tutorials"}),
-    ):
-        for table in ("life_threads", "life_plans", "life_events", "life_revisions", "life_engine_runs"):
-            violetdb.execute(f"DELETE FROM {table}")
-        pt.switch(violetdb, key, "keep")
-        cfg = copy.deepcopy(life_config())
-        cfg["daily_event_probability"] = 1.0
-        cfg["new_thread_probability"] = 1.0
-        cfg["weekly_max_events"] = 7
-        engine = LifeEngine(violetdb, config=cfg)
-        for d_idx in range(1, 7):
-            engine.run_day(datetime(2026, 11, d_idx, 22, 0, tzinfo=tz))
-        threads = LifeStore(violetdb).threads()
-        assert threads, f"{key} produced zero LifeEngine threads"
-        assert {t["interest_key"] for t in threads} <= expected_keys
 
     # life_terms recognizes active persona's life_interests items
     pt.switch(violetdb, "stepsister", "keep")
@@ -379,15 +351,11 @@ def test_life_engine_per_persona_life_interests_and_seeded_uniqueness(isolated_d
 
 
 # ---------------------------------------------------------------------------
-# 6. Personality-neutral describe(), GROUP_RULES outer mask, dynamic persona name
+# 6. Personality-neutral describe(), GROUP_RULES outer mask
 # ---------------------------------------------------------------------------
 
-def test_neutral_relationship_describe_social_group_rules_and_dynamic_persona_names(isolated_data, violetdb, monkeypatch):
-    from ai import persona_templates as pt
-    from ai.life_proposer_llm import LLMProposer
-    from ai.persona import PersonaCore, PersonaDynamics, life_config
+def test_neutral_relationship_describe_and_social_group_rules(isolated_data, violetdb):
     from ai.relationship import RelationshipView, describe
-    from ai.semantic_guard import SemanticGuard
     from ai.social import prompts as social_prompts
 
     # relationship.describe() is personality-neutral at warmth 0
@@ -401,32 +369,6 @@ def test_neutral_relationship_describe_social_group_rules_and_dynamic_persona_na
     assert "外冷疏离" in social_prompts.GROUP_RULES and "怕生怯懦" in social_prompts.GROUP_RULES
     assert "你们玩得开心" in social_prompts.GROUP_RULES
     assert "外冷疏离" in social_prompts.PRIVATE_RULES
-
-    # Active persona name replaces hardcoded "Violet" in PersonaDynamics, LLMProposer, and SemanticGuard
-    pt.switch(violetdb, "quiet", "keep")
-    core = PersonaCore.load()
-    assert core.data["identity"]["name"] == "朝雾唯"
-
-    dyn = PersonaDynamics(violetdb)
-    dyn.propose("opinion.books", "opinion", "最近更爱看冷门旧书", "聊到书店", evidence_kind="conversation")
-    rendered_dyn = dyn.render()
-    assert "【朝雾唯 最近慢慢形成的变化" in rendered_dyn and "Violet" not in rendered_dyn
-
-    proposer = LLMProposer(life_config(), violetdb, core)
-    msgs_prop = proposer._messages({"title": "读《雪国》", "item": "雪国"}, [])
-    assert "朝雾唯" in msgs_prop[0]["content"] and "Violet" not in msgs_prop[0]["content"]
-
-    monkeypatch.setenv("VIOLET_SEMANTIC_GUARD", "on")
-    monkeypatch.setenv("VIOLET_SEMANTIC_GUARD_MODEL", "fake-sem")
-    fake = install_fake_llm(monkeypatch, FakeLLM({
-        **default_responders(),
-        "fake-sem": lambda kw: json.dumps({"results": [{"line_index": 0, "verdict": "not_a_claim", "evidence_event_ids": [], "reason": "ok"}]}),
-    }))
-    from types import SimpleNamespace
-    sg = SemanticGuard(violetdb)
-    sg.review([SimpleNamespace(check="unrecorded_experience", line="我昨天去了海边", semantic=None)])
-    sem_call = fake.calls_for("fake-sem")[0]
-    assert "朝雾唯" in sem_call["messages"][0]["content"] and "Violet" not in sem_call["messages"][0]["content"]
 
 
 # ---------------------------------------------------------------------------
@@ -480,10 +422,17 @@ def test_template_migration_upgrades_unmodified_copies_without_overwriting_custo
         },
     }
 
-    # Case 1: Partially edited copy (user edited personality, left legacy daily unmodified) -> keeps edit, upgrades daily + backfills
+    # Case 0: Built-in switch uses Live Reference (no frozen persona_core.json copy on disk, name_override saved)
     pt.switch(violetdb, "quiet", "keep", name="小唯")
     core_file = pt.control_dir() / "persona_core.json"
-    partial = json.loads(core_file.read_text(encoding="utf-8"))
+    assert not core_file.exists()
+    assert pt.current().get("name_override") == "小唯"
+    live_loaded = PersonaCore.load().data
+    assert live_loaded["identity"]["name"] == "小唯"
+    assert "quiet_reading" in live_loaded["life_interests"]
+
+    # Case 1: Partially edited legacy on-disk copy (user edited personality, left legacy daily unmodified) -> keeps edit, upgrades daily + backfills
+    partial = copy.deepcopy(live_loaded)
     partial["version"] = "1.0.0"
     partial["personality"] = ["用户自定义的性格"]
     partial["daily"] = copy.deepcopy(legacy_daily)

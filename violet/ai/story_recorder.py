@@ -12,11 +12,11 @@ import logging
 import re
 from typing import Any
 
+from ai import persona_policy
 from ai.aux_llm import AuxLLM, AuxLLMConfig, AuxLLMError
 from ai.memory_model import _bigrams
 from ai.persona import PersonaCore
 from ai.settings import env_float, env_str
-from ai.story_director import _safe_nested
 from ai.story_store import StoryStore, current_act_entry, effective_mode, pace_params, story_pace
 
 logger = logging.getLogger("violet.story")
@@ -46,21 +46,41 @@ _GENERIC_PERSONA_BIGRAMS = frozenset({
 })
 
 
+# Common single CJK function/filler characters excluded from revealed-beat shorthand matching
+_STOP_CJK_CHARS = frozenset(
+    "的了是我你在他她它这那有和就不也都还没说看想做去来要会能把被让给对到从"
+    "一二三两四五六七八九十百千个些只条次点里上中下前后左右大小多少好坏很太挺"
+    "早晚刚才真假吧呢呀啊嘛哦吗么嗯哈诶唔啦咯喔可但而因所如果就只还又再更最"
+    "别不要啥什么怎么为啥干嘛哪谁怎算估计好像似乎觉得知道其实原来本来已经正在"
+)
+
+
+def _content_chars(text: str) -> set[str]:
+    return {ch for ch in (text or "") if "\u4e00" <= ch <= "\u9fff" and ch not in _STOP_CJK_CHARS}
+
+
 def _content_overlap(arc: dict[str, Any], text: str) -> bool:
     grams = _bigrams(text or "") - _GENERIC_PERSONA_BIGRAMS
     if len(grams) < 2:
         return False
+    revealed = arc.get("revealed_beats") or []
     specific_corpus = " ".join(
         [
             str(arc.get("title") or ""),
             str(arc.get("open_hook") or ""),
+            str(arc.get("next_turn_brief") or ""),
             " ".join(arc.get("canon_beats") or []),
-            " ".join(arc.get("revealed_beats") or []),
+            " ".join(revealed),
         ]
     )
     specific_grams = _bigrams(specific_corpus) - _GENERIC_PERSONA_BIGRAMS
     if len(grams & specific_grams) >= 2:
         return True
+    if revealed:
+        # Catch natural Chinese shorthand follow-ups to the latest revealed hook (e.g. "少夹了张纸" -> "啥纸啊/夹书缝")
+        last_chars = _content_chars(str(revealed[-1]))
+        if len(last_chars & _content_chars(text)) >= 3:
+            return True
     premise_grams = _bigrams(str(arc.get("premise") or "")) - _GENERIC_PERSONA_BIGRAMS
     return len(grams & premise_grams) >= 4
 
@@ -81,6 +101,11 @@ def _recorder_messages(arc: dict[str, Any], core: PersonaCore, user_message: str
     name = str((core.data.get("identity") or {}).get("name") or "Violet")
     cur_act = current_act_entry(arc)
     acts = (arc.get("outline") or {}).get("acts") or []
+    ending_rule = (
+        "5. resolved_now=true 仅在冲突/心结已经在本轮实质化解、走向温暖 Happy Ending 时才设；"
+        if persona_policy.story_ending() == "he"
+        else "5. resolved_now=true 仅在本条故事线的核心矛盾或悬念已经在本轮尘埃落定、自然收束（无论温暖化解还是留白收尾）时才设；"
+    )
     system = (
         f"你是虚拟角色「{name}」的故事场记，负责把这一轮聊天里真正推进或坐实的剧情细节记进档案，防止以后吃书，并为下一轮准备简短导演便签。\n"
         "只输出一个 JSON 对象，不要输出任何额外文字：\n"
@@ -89,13 +114,13 @@ def _recorder_messages(arc: dict[str, Any], core: PersonaCore, user_message: str
         '"user_stance": "对方对这件事的态度/建议/站队(有变化才写，<=80字)", '
         '"next_turn_brief": "下一轮聊天时她自然衔接当前大纲的简短提醒(无变化则空，<=65字)", '
         '"user_disengaged": bool, "ready_to_advance": bool, '
-        '"resolved_now": bool, "resolved_summary": "若本轮已温暖圆满收束，浓缩为1句共同回忆(<=55字，否则空)"}\n'
+        '"resolved_now": bool, "resolved_summary": "若本轮故事线已收束，浓缩为1句共同回忆(<=55字，否则空)"}\n'
         "规则：\n"
         "1. 普通闲聊没沾边就输出 {\"touched\": false}；绝不把用户的真实生活记忆、现实人际关系或日常琐事（如对方提过的同学、室友、隔壁院女生、亲友来访等）混入或嫁接到虚构故事线的 open_hook、canon_beats 或 revealed_beats 中。\n"
         "2. new_canon_detail 与 new_revealed_beat 严格只记本条虚构故事线内的情节事实，绝不把用户的姓名/称呼/专业/年级/学校等静态个人资料或无关真实记忆写进 new_canon_detail，也绝不记录实际未发出的照片/截图/文件。\n"
         "3. 只记录本轮聊天原文里确实说出口的内容，不脑补没说过的新转折。\n"
         "4. user_disengaged=true 仅在用户明确表示不想聊这条剧情、反感或叫停时才设。\n"
-        "5. resolved_now=true 仅在冲突/心结已经在本轮实质化解、走向温暖 Happy Ending 时才设；"
+        f"{ending_rule}"
         "若两人只是约好明天/周末再去处理、事情还没真正落地，不要把 resolved_now 或 ready_to_advance 设为 true。\n"
         "6. 当对方在本轮主动表达关心、追问异常或察觉她有心事/心不在焉时，绝不可在 next_turn_brief 里写压制互动的指令（如“若对方追问仍先遮掩/继续隐瞒/岔开话题”）；应引导下一轮在当前幕暴露边界内顺势松一点口、自然回应对方关心。"
     )
@@ -125,9 +150,6 @@ def _recorder_messages(arc: dict[str, Any], core: PersonaCore, user_message: str
 def record_turn(db, user_message: str, assistant_reply: str, *, core: PersonaCore | None = None,
                 now: str | None = None) -> dict[str, Any]:
     """Inspect one completed turn and update the active story arc (if any). Returns outcome dict."""
-    from ai import test_mode
-    if test_mode.active():
-        return {"outcome": "test_mode"}
     core = core or PersonaCore.load()
     if effective_mode(core) == "off":
         return {"outcome": "off"}
@@ -177,9 +199,6 @@ def record_turn(db, user_message: str, assistant_reply: str, *, core: PersonaCor
 
     if not isinstance(out, dict):
         return {"outcome": "invalid", "arc_id": arc["id"]}
-    if not _safe_nested(out):
-        logger.warning("[story_recorder] rejected unsafe recorder output")
-        return {"outcome": "rejected_unsafe", "arc_id": arc["id"]}
 
     if out.get("user_disengaged") is True:
         updated = store.append_update(arc["id"], turns_ignored_delta=1, now=now)

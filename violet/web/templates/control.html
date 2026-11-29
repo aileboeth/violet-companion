@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="{{ lang or 'zh-CN' }}" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Violet Control Center</title>
+  <link rel="stylesheet" href="/static/app/app.css">
+</head>
+<body data-lang="{{ lang or 'zh-CN' }}">
+  <div class="v-ambient" aria-hidden="true">
+    <div class="v-orb v-orb-1"></div>
+    <div class="v-orb v-orb-2"></div>
+  </div>
+
+  <div class="v-shell" id="v-shell">
+    <aside class="v-rail" id="v-rail" aria-label="主导航">
+      <div class="v-brand">
+        <div class="v-brand-mark" aria-hidden="true">V</div>
+        <div class="v-brand-text">
+          <div class="v-brand-name">Violet</div>
+          <div class="v-brand-sub">控制中心</div>
+        </div>
+      </div>
+
+      <nav class="v-nav" id="v-nav">
+        <button type="button" class="v-nav-item" data-view="overview">
+          <span class="v-nav-icon" aria-hidden="true">◈</span>
+          <span class="v-nav-label">总览</span>
+        </button>
+        <button type="button" class="v-nav-item" data-view="persona">
+          <span class="v-nav-icon" aria-hidden="true">✦</span>
+          <span class="v-nav-label">人设与世界</span>
+        </button>
+        <button type="button" class="v-nav-item" data-view="channels">
+          <span class="v-nav-icon" aria-hidden="true">◎</span>
+          <span class="v-nav-label">聊天渠道</span>
+        </button>
+        <button type="button" class="v-nav-item" data-view="memory">
+          <span class="v-nav-icon" aria-hidden="true">▤</span>
+          <span class="v-nav-label">记忆与记录</span>
+        </button>
+        <button type="button" class="v-nav-item" data-view="media">
+          <span class="v-nav-icon" aria-hidden="true">◫</span>
+          <span class="v-nav-label">表情与画图</span>
+        </button>
+        <button type="button" class="v-nav-item" data-view="models">
+          <span class="v-nav-icon" aria-hidden="true">⚡</span>
+          <span class="v-nav-label">模型与工具</span>
+        </button>
+        <button type="button" class="v-nav-item" data-view="system">
+          <span class="v-nav-icon" aria-hidden="true">⚙</span>
+          <span class="v-nav-label">设置与系统</span>
+        </button>
+      </nav>
+
+      <div class="v-rail-footer">
+        <div class="v-scope-wrap" id="v-scope-wrap" hidden>
+          <label class="v-micro-label" for="v-scope-select">当前记忆空间</label>
+          <select id="v-scope-select" class="v-select v-select-sm"></select>
+        </div>
+        <div class="v-rail-controls">
+          <button type="button" id="v-theme-btn" class="v-btn v-btn-ghost v-btn-sm" title="切换明暗主题">深色</button>
+          <button type="button" id="v-lang-btn" class="v-btn v-btn-ghost v-btn-sm" title="切换语言">EN</button>
+          <button type="button" id="v-logout-btn" class="v-btn v-btn-ghost v-btn-sm" title="退出登录">退出</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="v-stage" id="v-stage">
+      <header class="v-topbar">
+        <div class="v-topbar-left">
+          <h1 class="v-page-title" id="v-page-title">总览</h1>
+          <span class="v-status-chip" id="v-mood-chip" hidden></span>
+        </div>
+        <div class="v-topbar-right" id="v-topbar-actions">
+          <button type="button" id="v-refresh-btn" class="v-btn v-btn-soft v-btn-sm">刷新</button>
+          <button type="button" id="v-quick-test-pill" class="v-pill v-pill-primary" data-morph-trigger="quick-test">快速自检</button>
+        </div>
+      </header>
+
+      <main class="v-main" id="v-main" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Mobile bottom dock -->
+  <nav class="v-dock" id="v-dock" aria-label="快捷导航">
+    <button type="button" class="v-dock-item" data-view="overview"><span>◈</span><small>总览</small></button>
+    <button type="button" class="v-dock-item" data-view="persona"><span>✦</span><small>人设</small></button>
+    <button type="button" class="v-dock-item" data-view="channels"><span>◎</span><small>渠道</small></button>
+    <button type="button" class="v-dock-item" data-view="memory"><span>▤</span><small>记忆</small></button>
+    <button type="button" class="v-dock-item" data-view="media"><span>◫</span><small>媒体</small></button>
+    <button type="button" class="v-dock-item" data-view="models"><span>⚡</span><small>工具</small></button>
+    <button type="button" class="v-dock-item" data-view="system"><span>⚙</span><small>系统</small></button>
+  </nav>
+
+  <!-- Floating Savebar -->
+  <div class="v-savebar" id="v-savebar" hidden>
+    <div class="v-savebar-text" id="v-savebar-text">有未保存的改动</div>
+    <div class="v-savebar-actions">
+      <button type="button" class="v-btn v-btn-ghost v-btn-sm" id="v-savebar-discard">放弃</button>
+      <button type="button" class="v-btn v-btn-primary v-btn-sm" id="v-savebar-save">保存生效</button>
+    </div>
+  </div>
+
+  <!-- Toast stack -->
+  <div class="v-toasts" id="v-toasts" aria-live="polite"></div>
+
+  <!-- Overlay roots for Fluid Morph Modal, Shared Element Detail & Velocity Bottom Sheet -->
+  <div id="v-morph-root" class="v-overlay-root" hidden></div>
+  <div id="v-shared-root" class="v-overlay-root" hidden></div>
+  <div id="v-sheet-root" class="v-sheet-root" hidden></div>
+
+  {% if translated %}<script src="/control/i18n.js?lang={{ lang }}"></script>{% endif %}
+  <script type="module" src="/static/app/main.js"></script>
+</body>
+</html>

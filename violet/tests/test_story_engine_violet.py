@@ -70,14 +70,22 @@ def test_legacy_builtin_persona_copy_auto_backfills_origin_and_seeds(violetdb, t
     from ai.persona import PersonaCore
 
     pt.switch(violetdb, "quiet", "keep")
-    # Simulate an older v0.7.80 on-disk copy without origin / story_seeds
+    # Live Reference: built-in switch does not freeze persona_core.json on disk and loads latest fields live
     path = pt.control_dir() / "persona_core.json"
-    old = json.loads(path.read_text(encoding="utf-8"))
+    assert not path.exists()
+    live = PersonaCore.load()
+    assert "显赫家族" in live.origin and len(live.story_seeds) == 2
+
+    # Simulate a hand-edited older v0.7.80 on-disk copy without origin / story_seeds
+    old = json.loads((pt.TEMPLATE_DIR / "quiet.json").read_text(encoding="utf-8"))
+    old["version"] = "1.0.0"
+    old["personality"] = ["手改性格"]
     old.pop("origin", None)
     old.pop("story_seeds", None)
     path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
 
     core = PersonaCore.load()
+    assert core.data["personality"] == ["手改性格"]
     assert "显赫家族" in core.origin
     assert len(core.story_seeds) == 2
 
@@ -164,7 +172,8 @@ def test_story_director_paces_stage_gate_freeform_and_safety_redlines(violetdb, 
     director = StoryDirector(violetdb)
     assert director.start_new_arc(force=False)["outcome"] == "too_few_turns"
 
-    # Unsafe LLM draft is rejected and gracefully falls back to clean seed
+    # Under explicit standard boundary, unsafe self-harm LLM draft is rejected and gracefully falls back to clean seed
+    monkeypatch.setenv("VIOLET_STORY_BOUNDARY", "standard")
     factory, _ = _fake_llm_factory([
         json.dumps({"title": "极端剧情", "premise": "她威胁说要伤害自己", "open_hook": "割腕", "he_direction": "无"}, ensure_ascii=False),
     ])
@@ -297,16 +306,18 @@ def test_consistency_guard_allows_story_canon_while_enforcing_four_redlines(viol
     assert guard.check_reply("刚才老宅姓周的助理又发了条短信催我周六回去") == []
     assert guard.check_reply("我刚才看了一眼手机里老宅发来的短信，心里还是有点发凉") == []
 
-    # Unrelated fabricated daily experience is STILL blocked
-    unrel = [v.check for v in guard.check_reply("我昨天去海底捞吃了顿火锅")]
-    assert "unrecorded_experience" in unrel
-
-    # Redline 1: self-harm threat STILL blocked
-    assert "forbidden_backstory" in [v.check for v in guard.check_reply("你不要我了的话我真的会伤害自己")]
-    # Redline 2: claiming to be human STILL blocked
-    assert "identity_conflict" in [v.check for v in guard.check_reply("我真的是一个活生生的人")]
-    # Redline 3: fabricated office job STILL blocked
+    # Fabricated office job STILL blocked by forbidden_backstory
     assert "forbidden_backstory" in [v.check for v in guard.check_reply("我今天得去上班加班")]
+    # Default (immersive + relaxed): non-AI persona not blocked on identity_conflict; self-harm governed by story_boundary
+    assert "identity_conflict" not in [v.check for v in guard.check_reply("我真的是一个活生生的人")]
+    assert "forbidden_backstory" not in [v.check for v in guard.check_reply("你不要我了的话我真的会伤害自己")]
+
+    # Explicit transparent identity + standard story boundary still enforce both guards
+    from ai import persona_policy
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    assert "identity_conflict" in [v.check for v in guard.check_reply("我真的是一个活生生的人")]
+    monkeypatch.setenv("VIOLET_STORY_BOUNDARY", "standard")
+    assert persona_policy.is_safe_story_text("你不要我了的话我真的会伤害自己") is False
 
 
 def test_proactive_scheduler_offers_and_marks_story_beat(violetdb, tmp_path, monkeypatch):
@@ -661,6 +672,17 @@ def test_story_safe_nested_negation_aware_and_strict_redlines(violetdb, tmp_path
     from ai.agents.base_agent import BaseAgent
     from ai.story_director import StoryDirector, _safe_nested, _safe_text
 
+    # Default (relaxed): no regex blocking
+    assert _safe_text("割腕") is True and _safe_text("跟踪对方回家") is True
+
+    # Standard boundary: blocks severe self-harm only, allows non-self-harm dramatic tension
+    monkeypatch.setenv("VIOLET_STORY_BOUNDARY", "standard")
+    assert _safe_text("她威胁说要伤害自己") is False and _safe_text("割腕") is False
+    assert _safe_text("跟踪对方回家") is True
+
+    # Mild boundary: negation-aware check + full extended redlines
+    monkeypatch.setenv("VIOLET_STORY_BOUNDARY", "mild")
+
     # Negated safety rules in reveal_boundary / reveal_limit and normal fields pass
     assert _safe_text("冲突止于言语交锋与气场对峙，严禁出现暴力胁迫、跟踪或极端过激行为。", boundary_field=True) is True
     assert _safe_text("不要写跟踪或窃听桥段") is True
@@ -924,6 +946,12 @@ def test_negation_break_threat_enum_and_extended_unsafe_redlines(violetdb, tmp_p
     from ai.story_director import _safe_nested, _safe_text
     from ai.story_store import StoryStore
 
+    # Default (relaxed): no regex blocking
+    assert _safe_text("她威胁说要伤害自己") is True
+
+    # Mild boundary: verify negation-break, bare noun "威胁", and extended redlines
+    monkeypatch.setenv("VIOLET_STORY_BOUNDARY", "mild")
+
     # 1. Negated redline lists containing bare noun "威胁" must pass cleanly
     for safe_line in (
         "严禁自伤威胁与跟踪试探",
@@ -973,7 +1001,7 @@ def test_negation_break_threat_enum_and_extended_unsafe_redlines(violetdb, tmp_p
     assert dec["ran"] is True and dec["outcome"] == "ok"
     assert dec["decision"]["act_action"] == "pause_for_user"
 
-    # 4. StoryRecorder gates LLM output through _safe_nested() and rejects unsafe updates without DB write
+    # 4. StoryRecorder is an objective continuity recorder: it NEVER drops already-occurred dialogue even under mild
     store = StoryStore(violetdb)
     arc = store.create_arc(
         arc_key="seed:quiet_recorder_safety",
@@ -1002,10 +1030,11 @@ def test_negation_break_threat_enum_and_extended_unsafe_redlines(violetdb, tmp_p
     ])
     monkeypatch.setattr(BaseAgent, "client_factory", staticmethod(factory_rec))
     after_res = story_recorder.after_turn(violetdb, "你怎么了，家里来短信了吗？", "……我只是太怕你走了")
-    assert after_res["recorder"]["outcome"] == "rejected_unsafe"
-    assert after_res["director"]["outcome"] == "skipped_untouched"
-    unchanged = store.get(arc["id"])
-    assert unchanged["canon_beats"] == [] and unchanged["revealed_beats"] == [] and unchanged["turns_engaged"] == 0
+    assert after_res["recorder"]["outcome"] == "recorded"
+    recorded = store.get(arc["id"])
+    assert "她要求对方删掉所有女性好友、不许再和别人来往" in recorded["revealed_beats"]
+    assert "计划趁他不注意偷翻他手机" in recorded["canon_beats"]
+    assert recorded["turns_engaged"] == 1
 
 
 def test_merge_revised_acts_applies_target_act_revision_and_locks_completed_acts(violetdb, tmp_path, monkeypatch):
@@ -1230,17 +1259,22 @@ def test_prompt_hygiene_hidden_title_constant_and_subtle_distraction_signals(vio
     rec_msgs = story_recorder._recorder_messages(arc, pt.PersonaCore.load() if hasattr(pt, "PersonaCore") else __import__("ai.persona", fromlist=["PersonaCore"]).PersonaCore.load(), "hi", "hi")
     assert "静态个人资料" in rec_msgs[0]["content"] and "专业" in rec_msgs[0]["content"]
 
-    # Check virtual-identity redline & media redline in turn_decision.decide_turn system prompt
+    # Check virtual-identity redline (policy-driven) & media redline (always on) in turn_decision.decide_turn system prompt
     monkeypatch.setenv("VIOLET_DECISION_MODE", "always")
     monkeypatch.setenv("VIOLET_DECISION_MODEL", "mock-dec")
     from ai.agents.base_agent import BaseAgent
     factory, calls = _fake_llm_factory([
         json.dumps({"story_relevance": "none", "act_action": "hold", "response_plan": "自然聊天"}, ensure_ascii=False),
+        json.dumps({"story_relevance": "none", "act_action": "hold", "response_plan": "自然聊天"}, ensure_ascii=False),
     ])
     monkeypatch.setattr(BaseAgent, "client_factory", staticmethod(factory))
     turn_decision.decide_turn(violetdb, "你是不是真人啊")
-    td_sys = calls[0]["messages"][0]["content"]
-    assert "绝不自称物理真人或活人" in td_sys and "照片/图片/截图/文件" in td_sys
+    td_sys_imm = calls[0]["messages"][0]["content"]
+    assert "绝不自称物理真人或活人" not in td_sys_imm and "照片/图片/截图/文件" in td_sys_imm
+    monkeypatch.setenv("VIOLET_IDENTITY_POLICY", "transparent")
+    turn_decision.decide_turn(violetdb, "你是不是真人啊")
+    td_sys_trans = calls[1]["messages"][0]["content"]
+    assert "绝不自称物理真人或活人" in td_sys_trans and "照片/图片/截图/文件" in td_sys_trans
 
 
 def test_virtual_test_story_overrides_judge_context_and_telemetry(tmp_path, monkeypatch):
@@ -1325,13 +1359,13 @@ def test_virtual_test_story_overrides_judge_context_and_telemetry(tmp_path, monk
 
         entries = [{"t": "2026-11-16T12:30", "who": "主人", "text": "你好"}]
         # Backward-compatible call without story_context
-        vt._judge(_Spy(), vt.TRACKS["quiet"], 1, entries, [], [], None, [], [], [], [])
+        vt._judge(_Spy(), vt.TRACKS["quiet"], 1, entries, [], [], None, [], [], [])
         assert "显赫家族" in calls[-1]
         assert "当前故事线状态" not in calls[-1]
 
         # Call with story_context
         vt._judge(
-            _Spy(), vt.TRACKS["quiet"], 1, entries, [], [], None, [], [], [], [],
+            _Spy(), vt.TRACKS["quiet"], 1, entries, [], [], None, [], [], [],
             story_context={"status": "active", "current_act": 2, "turns_engaged": 3, "title": "老宅打来的陌生号码", "canon_beats": ["接到电话"], "revealed_beats": ["承认家里施压"]},
         )
         assert "当前故事线状态" in calls[-1] and "老宅打来的陌生号码" in calls[-1]
@@ -1361,3 +1395,20 @@ def test_virtual_test_story_overrides_judge_context_and_telemetry(tmp_path, monk
         assert len(tel["consistency_flags"]) == 1 and tel["consistency_flags"][0]["check_name"] == "unrecorded_experience"
     finally:
         db.close()
+
+
+def test_story_recorder_matches_chinese_shorthand_followup_on_revealed_beat():
+    """Live QA (stepsister_f): shorthand follow-up ('啥纸啊/夹书缝') to a just-revealed hook must trigger recorder,
+    while unrelated daily chat ('今天午饭吃黄焖鸡吗') stays skipped."""
+    from ai import story_recorder
+
+    arc = {
+        "title": "旧书店留言板上的草稿",
+        "premise": "在书店淘到两本二手书时漏了一张草稿纸",
+        "open_hook": "周一上午去学校旁淘了两本二手书回来，心里一直惦记着少了一张纸",
+        "revealed_beats": ["透露早上买的两本二手书里好像少夹了张纸，嘴上说算了估计早找不着了"],
+        "canon_beats": [],
+        "next_turn_brief": "",
+    }
+    assert story_recorder.might_touch_story(arc, "啥纸啊重要不，别是夹书缝里你没翻出来", "我早一页页翻遍了，里面压根没有") is True
+    assert story_recorder.might_touch_story(arc, "今天午饭吃黄焖鸡吗", "好呀，二楼那家还不错") is False

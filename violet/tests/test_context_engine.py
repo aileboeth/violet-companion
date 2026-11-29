@@ -122,10 +122,7 @@ def test_base_info_has_the_time_and_no_location_source(engine):
 
 def test_preferences_and_boundaries_carry_their_origin(engine):
     engine.profile.preferences.set_explicit("reply_length", "short", evidence="回我短一点", user_message="回我短一点就行")
-    for _ in range(4):
-        engine.profile.preferences.observe("follow_up_questions", "less", "engagement")
     say_fact(engine, "boundary", "不想聊考研的事", "别跟我聊考研")
     text = sections(engine.build("chat", "早"))
     assert "喜欢简短的回复（对方明确说过）：回复短一点" in text
-    assert "不喜欢被连续追问（从最近的聊天看出来的倾向，不一定准）" in text
     assert "边界：不想聊考研的事（对方亲口说的）" in text

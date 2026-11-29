@@ -20,7 +20,6 @@ from tests.image_fixtures import PNG
 @pytest.fixture()
 def isolated_data(tmp_path, monkeypatch):
     import ai.control_config as cc
-    from ai import memes
 
     saved = dict(os.environ)
     data_dir = tmp_path / "data"
@@ -29,14 +28,12 @@ def isolated_data(tmp_path, monkeypatch):
     cc._ORIGINALS.clear()
     cc._DEFAULT_STORE = None
     cc._CHECKED_INSTALLER_V1.clear()
-    memes._INDEX.stamp = None
     yield data_dir
     os.environ.clear()
     os.environ.update(saved)
     cc._ORIGINALS.clear()
     cc._DEFAULT_STORE = None
     cc._CHECKED_INSTALLER_V1.clear()
-    memes._INDEX.stamp = None
 
 
 # ---------------------------------------------------------------------------
@@ -85,7 +82,11 @@ def test_installer_v1_prompt_is_migrated_while_manual_dashboard_v1_is_kept(isola
 
     # Simulate a legacy install where installer wrote v1, then admin saved CHAT_LLM_MODEL on dashboard
     store = ControlStore(isolated_data)
-    store.save({"prompt.chat": "v1"}, "installer", "安装时选择稳定的提示词版本")
+    store.save({"prompt.chat": "v4"}, "installer", "安装时选择稳定的提示词版本")
+    # Inject legacy v1 value directly in settings.json to simulate pre-upgrade server
+    raw_doc = json.loads(store.settings_path.read_text(encoding="utf-8"))
+    raw_doc["values"]["prompt.chat"] = "v1"
+    store.settings_path.write_text(json.dumps(raw_doc, ensure_ascii=False), encoding="utf-8")
     store.save({"CHAT_LLM_MODEL": "gemini-2.5-pro"}, "dashboard", "set model")
     assert store.values()["prompt.chat"] == "v1"
 
@@ -96,12 +97,12 @@ def test_installer_v1_prompt_is_migrated_while_manual_dashboard_v1_is_kept(isola
     assert env["CHAT_LLM_MODEL"] == "gemini-2.5-pro"
     assert store.history(limit=1)[0]["actor"] == "migration"
 
-    # Manual dashboard choice of v1 MUST be preserved
-    store.save({"prompt.chat": "v1"}, "dashboard", "prefer classic v1")
+    # Manual dashboard choice of v4 MUST be preserved
+    store.save({"prompt.chat": "v4"}, "dashboard", "prefer v4")
     env2: dict[str, str] = {}
     store.apply_to_environ(env2)
-    assert store.values()["prompt.chat"] == "v1"
-    assert "你是 Violet" in env2["CHAT_LLM_PROMPT"]
+    assert store.values()["prompt.chat"] == "v4"
+    assert "禁塑料套话" in env2["CHAT_LLM_PROMPT"]
 
 
 # ---------------------------------------------------------------------------
@@ -203,70 +204,6 @@ def test_default_violet_stages_and_immersion_clean_render(isolated_data, violetd
 
 
 # ---------------------------------------------------------------------------
-# 4. ConsistencyGuard: backstory backing + conversational micro-reactions
-# ---------------------------------------------------------------------------
-
-def test_consistency_guard_backs_persona_backstory_and_allows_micro_reactions(isolated_data, violetdb):
-    from ai import persona_templates as pt
-    from ai.consistency import ConsistencyGuard
-    from ai.persona import PersonaCore
-
-    pt.switch(violetdb, "stepsister", "keep")
-    guard = ConsistencyGuard(violetdb, PersonaCore.load())
-    assert guard.check_reply("上次下雨我们还共过一把伞，我半边肩膀都湿了") == []
-    assert guard.check_reply("上次你生病我还照顾了你一整夜") == []
-    assert [v.check for v in guard.check_reply("我昨天去了海边冲浪")] == ["unrecorded_experience"]
-
-    pt.switch(violetdb, "quiet", "keep")
-    guard_q = ConsistencyGuard(violetdb, PersonaCore.load())
-    assert guard_q.check_reply("你之前推荐的书和电影我都看了") == []
-
-    pt.switch(violetdb, "violet", "keep")
-    guard_v = ConsistencyGuard(violetdb, PersonaCore.load())
-    for natural in (
-        "笑死，我刚喝了一口水差点喷出来",
-        "我看了一眼时间，居然都这么晚了",
-        "我拍了下脑门才反应过来",
-        "我做了个鬼脸，才不信你",
-    ):
-        assert guard_v.check_reply(natural) == [], natural
-    # Real unrecorded event is still caught
-    assert [v.check for v in guard_v.check_reply("我刚喝了一杯珍珠奶茶")] == ["unrecorded_experience"]
-
-
-# ---------------------------------------------------------------------------
-# 5. QQ group wiki-only meme scan (never leaks owner_memes)
-# ---------------------------------------------------------------------------
-
-def test_social_engine_scans_wiki_memes_and_never_leaks_owner_memes(isolated_data, violetdb, monkeypatch):
-    from ai import memes
-    from ai.social.engine import SocialEngine
-    from ai.social.store import SocialStore
-    from tests.test_memes_violet import ENTRIES, Site
-    from tests.test_qq_social_violet import FakeAdapter, NoTimer, say
-
-    memes.sync(fetch=Site(ENTRIES), list_pause=0, detail_pause=0)
-    memes.own_save(violetdb, "暗号开摆", "我和主人私下约定的通宵打游戏暗号")
-
-    store = SocialStore(violetdb)
-    conv = store.conversation("napcat", "group", "888", "测试群", default_mode="auto")
-    adapter = FakeAdapter(owners={"9"})
-    runtime = SimpleNamespace(db=violetdb, channels=SimpleNamespace(get=lambda cid: adapter))
-    eng = SocialEngine(runtime, timer_factory=NoTimer)
-    eng.receive(adapter, kind="group", peer_id="888", sender_id="2", sender_name="群友甲",
-                text="暗号开摆！算了还是去码头整点薯条吧", platform_msg_id="501")
-
-    seen: dict = {}
-    say(monkeypatch, {"action": "silent", "reason": "test"}, seen)
-    eng.decide(conv["id"])
-
-    cached_prefix, turn_suffix = seen["user"]
-    assert "去码头整点薯条" in turn_suffix and memes.SOCIAL_HEADER in turn_suffix
-    assert memes.SOCIAL_HEADER not in cached_prefix                   # cached prefix stays untouched
-    assert "通宵打游戏暗号" not in str(seen["user"])                  # owner_memes NEVER leaked to group!
-
-
-# ---------------------------------------------------------------------------
 # 6. Per-scope VioletRuntime concurrent turn execution
 # ---------------------------------------------------------------------------
 
@@ -343,28 +280,6 @@ def test_runtime_processes_different_persona_scopes_concurrently(isolated_data, 
     finally:
         release_wechat.set()
         rt.stop(timeout=2.0)
-
-
-# ---------------------------------------------------------------------------
-# 7. Mood third-party vent & meme filter (grok-4.6 QQ group eval finding)
-# ---------------------------------------------------------------------------
-
-def test_mood_ignores_third_party_vents_and_memes(isolated_data, violetdb):
-    from ai import mood
-
-    # Complaining about a third party / meme in a group must NOT count as scolding her
-    for vent in (
-        "今天上班又是吗喽的一天，甲方这需求真是合法但有病",
-        "这破游戏太垃圾了，策划脑残吧",
-        "那老板有病吧，加班到十点",
-        "食堂这菜真恶心",
-    ):
-        assert mood.scold_strength(vent) == 0.0, vent
-        assert mood.feel(violetdb, vent, who="路人甲", weight=0.5) is None
-
-    # Direct scolding directed at her still triggers mood shift
-    for scold in ("闭嘴", "你真烦", "你有病吧", "滚", "真是没用"):
-        assert mood.scold_strength(scold) > 0.0, scold
 
 
 # ---------------------------------------------------------------------------

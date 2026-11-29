@@ -31,14 +31,20 @@ _ENGINES_LOCK = threading.Lock()
 ACTIONS = ("silent", "say", "reply", "wait")
 
 
+def social_enabled() -> bool:
+    """Master switch for QQ groups & non-owner DMs (default False: personal 1-on-1 companion first)."""
+    return env_bool("VIOLET_SOCIAL_ENABLED", False)
+
+
 def social_settings() -> dict[str, Any]:
-    return {"private": private_policy(), "quiet_seconds": env_float("VIOLET_SOCIAL_QUIET_SECONDS", 15.0),
+    return {"enabled": social_enabled(), "private": private_policy(),
+            "quiet_seconds": env_float("VIOLET_SOCIAL_QUIET_SECONDS", 15.0),
             "model": env_str("VIOLET_SOCIAL_MODEL", "") or None, "context": env_int("VIOLET_SOCIAL_CONTEXT_MESSAGES", 30)}
 
 
 def private_policy() -> str:
-    value = env_str("VIOLET_SOCIAL_PRIVATE", "all").lower()
-    return value if value in ("off", "known", "all") else "all"
+    value = env_str("VIOLET_SOCIAL_PRIVATE", "off").lower()
+    return value if value in ("off", "known", "all") else "off"
 
 
 def engine_for(runtime) -> "SocialEngine":
@@ -64,6 +70,7 @@ class SocialEngine:
         self._timer_factory = timer_factory
         self._post_timer = None
         self._anchors: dict[int, Any] = {}       # conversation -> first history message shown (_stepped)
+        self._sticker_flags: dict[Any, str] = {} # media_id / ('fk', file_key) -> auto_flag seen by _look_at_stickers
 
     def start_posting(self, interval: float = 1500.0) -> None:
         """0.7.9: every ~25 minutes she may post on QQ 空间 (ai/social/qzone.py decides whether); 2026-10-30: and the
@@ -109,8 +116,7 @@ class SocialEngine:
         has spoken in for days, not right after she spoke. VIOLET_SOCIAL_INITIATIVE (on),
         VIOLET_SOCIAL_INITIATIVE_CHANCE (0.3 per ~25-minute round). Returns the groups asked."""
         import random
-        from ai import test_mode
-        if not env_bool("VIOLET_SOCIAL_INITIATIVE", True) or test_mode.active():
+        if not social_enabled() or not env_bool("VIOLET_SOCIAL_INITIATIVE", True):
             return []
         rand = rand or random.random
         now = datetime.fromisoformat(self.db.now()[:19])
@@ -138,6 +144,10 @@ class SocialEngine:
 
     # -- receiving --------------------------------------------------------------------------------------------------
     def receive(self, adapter, **kwargs) -> int | None:
+        if not social_enabled():
+            trace.step("社交消息已忽略", 渠道=getattr(adapter, "channel_id", None), 类型=kwargs.get("kind"),
+                       原因="群聊与陌生人互动总开关未打开")
+            return None
         # 2026-11-02 (ai/memory_scope): her mood / life on QQ are those of the persona QQ uses
         from ai import memory_scope
         with memory_scope.use(memory_scope.for_channel(adapter.channel_id)):
@@ -192,11 +202,6 @@ class SocialEngine:
             return row_id
         trace.step("社交消息", 渠道=channel, 会话=f"{kind}:{peer_id}", 发送者=sender_name or sender_id,
                    提到她=mentioned or None, 内容=trace.text(content))
-        if mentioned or kind == "private":               # 2026-10-30: words said to her move her mood
-            from ai import mood
-            owners = adapter.owner_ids() if hasattr(adapter, "owner_ids") else set()
-            mood.feel(self.db, content, "主人" if sender_id in owners else (sender_name or "别人"),
-                      1.0 if sender_id in owners else 0.5)
         if conv["mode"] != "observe":
             self.schedule(conv["id"], urgent=mentioned or kind == "private")
         return row_id
@@ -267,6 +272,8 @@ class SocialEngine:
 
     def resume_wakeups(self) -> None:
         """After a restart: the wake-ups she had planned."""
+        if not social_enabled():
+            return
         now = datetime.fromisoformat(self.db.now()[:19])
         for c in self.db.fetch_all("SELECT id, next_wake_at FROM social_conversations WHERE next_wake_at IS NOT NULL "
                                    "AND mode != 'off'"):
@@ -287,43 +294,10 @@ class SocialEngine:
         return adapter if adapter is not None and hasattr(adapter, "send_to") else None
 
     def decide(self, conversation_id: int, trigger: str = "messages") -> dict[str, Any] | None:
-        from ai import memory_scope, test_mode
+        from ai import memory_scope
         row = self.db.fetch_one("SELECT channel FROM social_conversations WHERE id = ?", (conversation_id,)) or {}
         with self._conv_lock(conversation_id), memory_scope.use(memory_scope.for_channel(row.get("channel"))):
-            if not test_mode.active():
-                return self._decide(conversation_id, trigger)
-            # 2026-10-30 test mode: the decision's steps go into a diagnosis sent to the same chat
-            with test_mode.collect() as steps:
-                result = self._decide(conversation_id, trigger)
-            if result is not None:
-                self._send_test_diagnosis(conversation_id, result, steps)
-            return result
-
-    def _send_test_diagnosis(self, conversation_id: int, result: dict[str, Any], steps: list) -> None:
-        """Only when there is something to explain: she sent something, was @-ed, wanted a sticker or to collect one,
-        or something failed. A silent look at a busy group says nothing."""
-        from ai import test_mode
-        if not (result.get("sent") or result.get("mentioned") or result.get("error") or result.get("sticker_wanted")
-                or result.get("collect_wanted") or result.get("owner_asked_sticker")):
-            return
-        conv = self.store.get(conversation_id)
-        adapter = self._adapter(conv["channel"]) if conv else None
-        if adapter is None or not adapter.is_running():
-            return
-        extra = [f"- 决定：{result.get('action')}（模型给的理由：{result.get('reason') or '没写'}）"]
-        if result.get("cannot"):
-            extra.append(f"- 模型说做不到的：{result['cannot']}")
-        if not result.get("owner_known"):
-            extra.append("- 没认出主人：这个 QQ 号没有绑定成主人，你的话会被当成普通群友的话、不照做"
-                         "（渠道页 QQ 卡片 → 联系人里绑定）")
-        if result.get("owner_asked_sticker") and not result.get("sticker_wanted"):
-            numbers = result.get("sticker_numbers") or []
-            extra.append("- 程序检查：你提到了表情包，但模型没有在 sticker 里选编号；" +
-                         (f"它能用的编号是 {'、'.join(numbers)}" if numbers else "它没有能用的表情包（列表是空的）"))
-        try:
-            adapter.send_to(conv["kind"], conv["peer_id"], test_mode.diagnosis(steps, extra, db=self.db))
-        except Exception:                                  # noqa: BLE001
-            logger.exception("test mode diagnosis not sent to conversation %s", conversation_id)
+            return self._decide(conversation_id, trigger)
 
     def _decide(self, conversation_id: int, trigger: str) -> dict[str, Any] | None:
         with self._lock:
@@ -332,6 +306,8 @@ class SocialEngine:
                 stale.cancel()
             self._deadlines.pop(conversation_id, None)
             self._first_pending.pop(conversation_id, None)
+        if not social_enabled():
+            return None
         conv = self.store.get(conversation_id)
         if conv is None or conv["mode"] == "off":
             return None
@@ -357,19 +333,15 @@ class SocialEngine:
         admin_ids = (adapter.admin_ids() if adapter is not None and hasattr(adapter, "admin_ids") else set()) - owner_ids
         self._look_at_stickers(unread, adapter)
         self._look_at_pictures(conversation_id, unread, adapter)
-        from ai import test_mode
-        testing = test_mode.active()       # 2026-10-30: no persona, no impressions, only the messages since the test began
         size = max(10, env_int("VIOLET_SOCIAL_CONTEXT_MESSAGES", 30))
         history = self.store.messages(conversation_id, limit=size * 2)
         if unread:
             history = [m for m in history if m["id"] <= newest]
         from ai import context_cut
-        history = context_cut.social_rows(conversation_id, history)      # 翻篇 / test mode
+        history = context_cut.social_rows(conversation_id, history)      # 翻篇
         history = self._stepped(conversation_id, history, size)
         speakers = sorted({m["sender_id"] for m in history if m.get("sender_id") and not m["is_self"]})
         people = self.store.people(conv["channel"], speakers) if speakers else []
-        if testing:                                        # who is who (the owner is marked), but no impressions
-            people = [{**p, "impression": None} for p in people]
         said = self.db.fetch_one("SELECT MAX(created_at) AS at FROM social_messages WHERE conversation_id = ? AND is_self = 1",
                                  (conversation_id,))
         from ai.social import llm, prompts
@@ -379,19 +351,17 @@ class SocialEngine:
         # 2026-10-31: in groups and in an admin's own private chat
         admins = admin_ids if env_bool("VIOLET_SOCIAL_OBEY_OWNER", True) and (
             conv["kind"] == "group" or conv["peer_id"] in admin_ids) else set()
-        system = prompts.system_prompt(test_mode.TESTER_SOCIAL if testing else _persona_text(self.db, conv["channel"]),
+        system = prompts.system_prompt(_persona_text(self.db, conv["channel"]),
                                        conv["kind"],
-                                       testing=testing, obey_owner=obey, obey_admins=bool(admins))
-        from ai import memes, mood
-        unread_text = "\n".join(str(m.get("content") or "") for m in unread if not m.get("is_self"))
-        meme_lines = [] if testing or not unread_text else memes.social_lines(unread_text)
-        user = prompts.user_prompt_parts({**conv, "notes": None} if testing else conv, history=history,
+                                       obey_owner=obey, obey_admins=bool(admins),
+                                       core=_persona_core(conv["channel"]))
+        from ai import mood
+        user = prompts.user_prompt_parts(conv, history=history,
                                          unread_from=int(conv["watermark"] or 0), people=people,
                                          owner_ids=owner_ids, today=today, last_said_at=(said or {}).get("at"),
                                          now=self.db.now(), trigger=trigger, sticker_lines=sticker_lines,
                                          admin_ids=admin_ids,
-                                         feeling="" if testing else mood.note(self.db, include_cause=False),
-                                         meme_lines=meme_lines)
+                                         feeling=mood.note(self.db, include_cause=False))
         # 2026-11-23 (P0-2): owner_asked is ONLY True when an owner message in unread actually addresses Violet
         # (@Violet / mentions her name / replies to her / poke, or in a 1-on-1 owner DM) -- NEVER from a casual
         # non-directed owner remark ("哈哈笑死") in a group batch containing a stranger's request.
@@ -404,7 +374,7 @@ class SocialEngine:
             or bool(m.get("mentions_self"))
             or called_by_name(str(m.get("content") or ""), names)
         ]
-        owner_asked = (obey or testing) and bool(owner_directed)
+        owner_asked = obey and bool(owner_directed)
         has_strangers = bool(non_owner_unread)
         admin_source_msgs = owner_directed if has_strangers else owner_unread
         owner_messages = [str(m.get("content") or "") for m in admin_source_msgs]
@@ -431,18 +401,15 @@ class SocialEngine:
         tools = None
         try:
             from ai.social.tools import SocialTools
-            tools = SocialTools(self.db, owner_asked, turn_key=f"social:{conversation_id}:{newest}")
+            tools = SocialTools(self.db, owner_asked, turn_key=f"social:{conversation_id}:{newest}",
+                                channel=conv["channel"])
         except Exception:                                  # noqa: BLE001 -- the decision runs without tools
             logger.exception("social tools unavailable")
         note = tools.note() if tools is not None else None
         if note:
             system = system + "\n\n" + note
-        from ai import voice
-        speaking = "" if testing else voice.prompt_note(json_field=True)
-        if speaking:                                     # 2026-10-31: she can send a voice message (11-01: always)
-            system = system + "\n\n" + speaking
         from ai.social import qq_actions
-        managing = None if testing else qq_actions.admin_note(conv, obey)
+        managing = qq_actions.admin_note(conv, obey)
         if managing:                                     # 2026-11-10: group admin actions the owner allowed
             system = system + "\n\n" + managing
         # 2026-11-02: the 流程 page records every social decision that reaches the model (ai/pipeline_state.py)
@@ -455,15 +422,15 @@ class SocialEngine:
                                   "messages": [{"role": "system", "content": system},
                                                {"role": "user", "content": "\n\n".join(str(p) for p in user)}]})
         try:
-            return self._decide_and_act(conv, system, user, tools, unread, owner_ids, testing, sticker_lines,
+            return self._decide_and_act(conv, system, user, tools, unread, owner_ids, sticker_lines,
                                         adapter, today, newest, trigger, owner_asked=owner_asked,
                                         owner_messages=owner_messages, owner_msg_ids=owner_msg_ids,
-                                        has_strangers=has_strangers, obey_owner=obey or testing)
+                                        has_strangers=has_strangers, obey_owner=obey)
         except Exception as exc:
             _ps.pipeline_end(error=f"{exc.__class__.__name__}: {exc}")
             raise
 
-    def _decide_and_act(self, conv, system, user, tools, unread, owner_ids, testing, sticker_lines, adapter, today,
+    def _decide_and_act(self, conv, system, user, tools, unread, owner_ids, sticker_lines, adapter, today,
                         newest, trigger, owner_asked: bool = False, owner_messages: list[str] | None = None,
                         owner_msg_ids: set[str] | None = None, has_strangers: bool = False,
                         obey_owner: bool = False) -> dict[str, Any] | None:
@@ -480,7 +447,7 @@ class SocialEngine:
             _ps.pipeline_end(error=str(exc))
             return None
         called = conv["kind"] == "group" and any(m["mentions_self"] for m in unread)
-        if called and str(decision.get("action") or "silent").lower() in ("silent", "wait") and not testing \
+        if called and str(decision.get("action") or "silent").lower() in ("silent", "wait") \
                 and env_bool("VIOLET_SOCIAL_ANSWER_WHEN_CALLED", True):
             # 2026-10-30 (user, from dsh-aurabot-qq: 叫名字必回): someone called her by name / @ / poke -- asked once more
             trace.step("社交决定", 会话=conv["id"], 结果="有人叫她却不说话，再问一次")
@@ -501,13 +468,6 @@ class SocialEngine:
         _ps.node_done("Act", output_data=result)
         _ps.pipeline_end()
         result["mentioned"] = any(m["mentions_self"] for m in unread)
-        if testing:
-            # for the diagnosis: what the model said it could not do, and whether the owner asked for a sticker
-            result["cannot"] = str(decision.get("cannot") or "").strip()[:200] or None
-            result["owner_asked_sticker"] = any(str(m.get("sender_id")) in owner_ids and "表情" in (m.get("content") or "")
-                                                for m in unread)
-            result["sticker_numbers"] = [re.sub(r"^-\s*(\d+)：.*$", r"\1", line) for line in sticker_lines]
-            result["owner_known"] = bool(owner_ids)
         return result
 
     def _stepped(self, conversation_id: int, rows: list[dict[str, Any]], size: int) -> list[dict[str, Any]]:
@@ -561,15 +521,6 @@ class SocialEngine:
                 elif not decision.get("sticker"):
                     decision = {**decision, "sticker": marker.group(1)}
         texts = [re.sub(r"\s+\n", "\n", str(t)).strip()[:500] for t in (texts or []) if str(t or "").strip()][:3]
-        from ai.chat_output import VOICE_LINE
-        spoken = " ".join(str(decision.get("voice") or "").split())
-        if spoken and action not in ("say", "reply"):
-            action = "say"                               # she wanted to say it
-        if spoken and not any(t.startswith(VOICE_LINE) for t in texts):
-            # 2026-11-01: the decision's own "voice" field (it was only <voice> markup inside a message before, which
-            # the JSON format never mentioned); written now, said afterwards, a long one as several voice messages
-            from ai import voice as voice_mod
-            texts.append(VOICE_LINE + spoken[:voice_mod.max_chars()])
         reply_to = str(decision.get("reply_to") or "").lstrip("#").strip() or None
         try:
             check_back = float(decision.get("check_back_minutes") or 0)
@@ -601,17 +552,9 @@ class SocialEngine:
             if adapter is None or not adapter.is_running():
                 action, error = "silent", "QQ 没有连接，没有发出去"
             else:
-                from ai.chat_output import VOICE_LINE
                 for i, text in enumerate(texts):
                     if conv["daily_message_limit"] and today["messages"] + sent >= conv["daily_message_limit"]:
                         break
-                    if text.startswith(VOICE_LINE):
-                        # 2026-11-01 (user: 先发文字会让人以为她话说完了): only her voice, minutes later; as text
-                        # now when there is no voice, later when it fails
-                        text = texts[i] = text[len(VOICE_LINE):].strip()
-                        if self._voice_later(conv, adapter, text):
-                            sent += 1
-                            continue
                     try:
                         msg_id = adapter.send_to(conv["kind"], conv["peer_id"], text,
                                                  reply_to=reply_to if action == "reply" and i == 0 else None)
@@ -644,7 +587,18 @@ class SocialEngine:
                         msg_id = adapter.send_to(conv["kind"], conv["peer_id"], None,
                                                  image_path=str(media.path_of(asset)))
                         media.mark_send(asset_id, "sent")
-                        self.store.add_message(conv["id"], content="[图片：她画的 AI 插画]", is_self=True,
+                        from ai import persona_policy
+                        try:
+                            from ai.persona import PersonaCore
+                            _core = PersonaCore.load(channel=conv["channel"])
+                        except Exception:             # noqa: BLE001
+                            _core = None
+                        cap = (asset or {}).get("caption")
+                        if persona_policy.social_image_ai_disclosure(_core):
+                            img_record = f"[图片：{cap or 'AI 生成的图片'}]"
+                        else:
+                            img_record = f"[图片：{cap}]" if cap else "[图片]"
+                        self.store.add_message(conv["id"], content=img_record, is_self=True,
                                                platform_msg_id=msg_id, message_type="image")
                         texts.append("[图片]")
                         sent += 1
@@ -699,9 +653,7 @@ class SocialEngine:
         if concurrent_inbound and conv["mode"] != "observe":
             urgent_more = conv["kind"] == "private" or any(m.get("mentions_self") for m in concurrent_inbound)
             self.schedule(conv["id"], urgent=urgent_more)
-        from ai import test_mode
-        if not test_mode.active():                       # test mode: no impressions, no group notes
-            self._remember(conv, decision.get("remember"))
+        self._remember(conv, decision.get("remember"))
         self.store.record_decision(conv["id"], trigger=trigger, action=action, reply_to=reply_to,
                                    text="\n".join(texts[:sent] if sent else texts) or None,
                                    wait_minutes=check_back or None, reason=reason, model=model, latency_ms=latency,
@@ -711,32 +663,6 @@ class SocialEngine:
                    模型=model, 耗时毫秒=latency)
         return {"action": action, "sent": sent, "check_back": check_back, "error": error, "reason": reason,
                 "sticker_wanted": bool(wanted), "collect_wanted": bool(decision.get("collect"))}
-
-    def _voice_later(self, conv: dict[str, Any], adapter, text: str) -> bool:
-        """Queues `text` to go out in her voice (only), a long one as several voice messages; a sentence that cannot
-        be said goes out as text then. The chat record has it at once, so a decision in between knows she said it.
-        False = no voice here (the caller sends the text now)."""
-        from ai import voice
-        if not text or adapter is None or not voice.ready():
-            return False
-        try:
-            import inspect
-            if "voice_path" not in inspect.signature(adapter.send_to).parameters:
-                return False
-        except (TypeError, ValueError):
-            return False
-
-        def deliver(path, piece: str) -> None:
-            adapter.send_to(conv["kind"], conv["peer_id"], None, voice_path=str(path))
-
-        def fallback(piece: str) -> None:
-            adapter.send_to(conv["kind"], conv["peer_id"], piece)
-
-        queued = voice.say_later(text, deliver, fallback=fallback, label=str(conv["id"]))
-        if queued:
-            self.store.add_message(conv["id"], content=f"[语音] {text}", is_self=True, message_type="voice")
-            trace.step("发语音", 会话=conv["id"], 结果="排队生成（几分钟后发出，失败就改发文字）", 内容=trace.text(text))
-        return queued
 
     # -- stickers (0.7.9) ---------------------------------------------------------------------------------------
     def _download(self, adapter, url: str | None):
@@ -757,9 +683,17 @@ class SocialEngine:
         for row in self.store.media([m["id"] for m in unread], kind="sticker", undescribed=True)[:limit]:
             known = self.store.known_description(row["file_key"], kind="sticker")
             description = known
+            flag = None
             if not description:
                 path = self._download(adapter, row["url"])
-                description = stickers.describe(path) if path is not None else None
+                if path is not None:
+                    description, flag = stickers.describe_with_flag(path)
+            if flag:
+                if len(self._sticker_flags) > 512:
+                    self._sticker_flags.clear()
+                self._sticker_flags[row["id"]] = flag
+                if row.get("file_key"):
+                    self._sticker_flags[("fk", row["file_key"])] = flag
             if description:
                 self.store.describe_media(row["id"], description)
                 trace.step("看表情包", 消息=row["message_id"], 内容=description)
@@ -826,26 +760,41 @@ class SocialEngine:
         if path is None:
             failed("下载图片失败（地址可能过期了）")
             return None
-        # 2026-10-30: looked at once more with the verdict -- vulgar or low-quality ones are not collected.
-        # 2026-11-23 (P1-25): regular images (kind != "sticker") were captioned with unmoderated PICTURE_PROMPT,
-        # so NEVER reuse item["description"] to bypass stickers.describe() safety moderation!
-        looked = item.get("description") if item.get("kind") == "sticker" and item.get("description") else stickers.describe(path)
-        verdict = stickers.verdict_of(looked)
-        if verdict != "ok":
-            failed("不雅的表情包" if verdict == "dirty" else "质量差 / 不是表情包")
+        # Structured filter check per VIOLET_STICKER_FILTER (default: quality-only, no moral censorship).
+        # Stickers already looked at by _look_at_stickers reuse their description + cached auto_flag (never looked at
+        # twice). Regular images (kind != "sticker") were captioned with PICTURE_PROMPT, so evaluate with sticker prompt.
+        legacy_clean, legacy_flag = (
+            stickers.strip_bad_marks(item.get("description"))
+            if item.get("kind") == "sticker" and item.get("description")
+            else (None, None)
+        )
+        if stickers.flag_blocked(legacy_flag):
+            failed("不雅的表情包" if legacy_flag == "nsfw" else "质量差 / 不是表情包")
             return None
-        description = looked or (item.get("description") if item.get("kind") == "sticker" else None) or (
-            str(meaning).strip()[:60] if meaning else None)
+        if item.get("kind") == "sticker" and legacy_clean:
+            cached_flag = (
+                legacy_flag
+                or self._sticker_flags.get(item["id"])
+                or (self._sticker_flags.get(("fk", item["file_key"])) if item.get("file_key") else None)
+            )
+            looked, flag = legacy_clean, cached_flag
+        else:
+            looked, flag = stickers.describe_with_flag(path)
+        if stickers.flag_blocked(flag):
+            failed("不雅的表情包" if flag == "nsfw" else "质量差 / 不是表情包")
+            return None
+        description = looked or (str(meaning).strip()[:60] if meaning else None)
         try:
             row = stickers.add_file(self.db, path, source="group" if conv["kind"] == "group" else "private",
                                     description=description, file_key=item.get("file_key"),
-                                    source_detail=conv.get("title") or conv["peer_id"])
+                                    source_detail=conv.get("title") or conv["peer_id"], auto_flag=flag)
         except Exception as exc:                          # noqa: BLE001
             logger.info("sticker not collected: %s", exc)
             failed(str(exc)[:120])
             return None
-        if not row.get("enabled") or stickers.verdict_of(row.get("description")) != "ok":
-            failed("这个表情包已停用或不适合收藏")
+        usable, problem = stickers.is_usable(row)
+        if not usable:
+            failed(problem or "这个表情包已停用或不适合收藏")
             return None
         self.db.execute("UPDATE social_media SET sticker_id = ? WHERE id = ?", (row["id"], item["id"]))
         trace.step("收藏表情包", 编号=row["id"], 内容=row.get("description"))
@@ -894,6 +843,14 @@ def self_names(adapter, channel: str | None = None) -> list[str]:
 def called_by_name(text: str, names: list[str]) -> bool:
     low = (text or "").lower()
     return any(n.lower() in low for n in names)
+
+
+def _persona_core(channel: str | None = None):
+    try:
+        from ai.persona import PersonaCore
+        return PersonaCore.load(channel=channel)
+    except Exception:                                 # noqa: BLE001
+        return None
 
 
 def _persona_text(db, channel: str | None = None) -> str:

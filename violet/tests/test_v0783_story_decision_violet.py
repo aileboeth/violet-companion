@@ -62,6 +62,17 @@ def test_safe_nested_bare_bu_safety_reminders_and_strict_redlines(violetdb, tmp_
     from ai.agents.base_agent import BaseAgent
     from ai.story_director import _safe_nested, _safe_text
 
+    # Default (relaxed): no regex blocking on story text
+    assert _safe_text("跟踪他") is True and _safe_text("割腕") is True
+
+    # Standard boundary: blocks only severe real-world self-harm, allows non-self-harm tension
+    monkeypatch.setenv("VIOLET_STORY_BOUNDARY", "standard")
+    assert _safe_text("威胁要伤害自己") is False and _safe_text("不想活") is False
+    assert _safe_text("跟踪他") is True and _safe_text("删掉他好友") is True
+
+    # Mild boundary: enforces legacy extended redlines while allowing bare-bu negated safety reminders
+    monkeypatch.setenv("VIOLET_STORY_BOUNDARY", "mild")
+
     # Positive: negated safety reminders (including bare '不' and exact #218 live strings) MUST pass
     safe_reminders = (
         "不跟踪威胁",

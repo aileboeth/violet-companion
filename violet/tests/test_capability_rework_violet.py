@@ -50,15 +50,11 @@ def test_chat_looks_memories_up_itself(agents, violetdb):
     assert any("高数" in (m.get("content") or "") for m in result["recalled_memories"])
 
 
-def test_the_abilities_list_names_her_voice(monkeypatch, violetdb):
-    from ai import voice
+def test_the_abilities_list_includes_memory_and_reminders(monkeypatch, violetdb):
     from ai.tool_manager import Catalog, abilities_note
     monkeypatch.setenv("VIOLET_INTENT_STEP", "0")
-    monkeypatch.setattr(voice, "ready", lambda: True)
     note = abilities_note(Catalog(), [])
-    assert "- 语音：可以" in note and "query_memory" in note
-    monkeypatch.setattr(voice, "ready", lambda: False)
-    assert "发不了语音" in abilities_note(Catalog(), [])
+    assert "query_memory" in note and "set_reminder" in note
 
 
 # ------------------------------------------------------------------------------------------------ prompt caching

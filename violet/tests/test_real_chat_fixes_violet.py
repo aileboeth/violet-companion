@@ -149,24 +149,12 @@ def test_the_headphones_event_names_the_device():
 
 # ------------------------------------------------------------------------------------------------------- mood
 
-def test_teasing_is_not_scolding(violetdb):
-    from ai import mood
-    # the two lines of the real chat that made her angry for half an hour
-    mood.feel(violetdb, "[引用你之前说的：那今天走了0步，手表估计也在笑你]\n现在凌晨十二点，我有步数才奇怪，笨蛋")
-    mood.feel(violetdb, "笨蛋还不去睡觉")
-    assert mood.note(violetdb) == "" and mood.current(violetdb)["value"] == pytest.approx(-0.2, abs=0.01)
-    mood.feel(violetdb, "小笨蛋，爱你")                                  # pet name + love: a sweet word, not scolding
-    assert mood.current(violetdb)["value"] > 0
-    assert mood.scold_strength("哈哈哈笨蛋") == 0 and mood.scold_strength("你好烦啊~") == 0
-    assert mood.scold_strength("闭嘴") == 1.0 and mood.scold_strength("滚啦哈哈") == pytest.approx(0.4)
-
-
 def test_hard_words_still_upset_her_and_the_note_lets_the_model_judge(violetdb):
     from ai import mood
-    mood.feel(violetdb, "闭嘴吧你")
+    mood.shift(violetdb, -0.45, "被主人认真凶了")
     note = mood.note(violetdb)
-    assert "不高兴" in note and "主人对你说了「闭嘴」" in note
-    assert "话也会比平时多" in note                                  # 2026-11-03 decision kept
+    assert "不高兴" in note and "被主人认真凶了" in note
+    assert "话可以比平时多" in note and "按你自己的性格真切表现出来" in note
     assert "听得出是玩笑" in note and "别每次回复都再说" in note
 
 

@@ -27,6 +27,7 @@ SELF = "2860001234"
 @pytest.fixture()
 def db(violetdb, tmp_path, monkeypatch):
     monkeypatch.setenv("VIOLET_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     for table in ("social_messages", "social_decisions", "social_people", "social_conversations", "social_done",
                   "approvals"):
         violetdb.execute(f"DELETE FROM {table}")
@@ -96,6 +97,7 @@ def test_a_voice_that_cannot_be_read_still_arrives(monkeypatch):
 
 
 def test_a_forwarded_chat_log_is_opened(monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     nodes = [{"sender": {"nickname": "阿凯"}, "message": [{"type": "text", "data": {"text": "周末去爬山吗"}}]},
              {"sender": {"card": "小周"}, "message": "好啊[CQ:face,id=14]"}]
     ch, calls = channel(monkeypatch, {"get_forward_msg": {"messages": nodes}})
@@ -643,7 +645,7 @@ def test_a_part_that_fails_is_named_not_skipped(tmp_path, monkeypatch):
 
     def broken():
         raise ModuleNotFoundError("No module named 'violet_snowluma'")
-    for name in ("_relay_module", "_searxng_module", "_voice_module"):
+    for name in ("_relay_module", "_searxng_module"):
         monkeypatch.setattr(vi, name, lambda: SimpleNamespace(uninstall=lambda *a, **k: []))
     monkeypatch.setattr(vi, "_snowluma_module", broken)
     monkeypatch.setattr(vi, "remove_units", lambda layout, run: [])

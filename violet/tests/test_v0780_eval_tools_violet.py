@@ -494,7 +494,7 @@ def test_owner_turn_prompt_direction_coherence_and_same_day_memory(
         _judge(
             judge_spy, track, day=1,
             entries=earlier_today + current_chat,
-            known=[], probes=[], stage=None, reminders=[], set_today=[], earlier=[], memes=[],
+            known=[], probes=[], stage=None, reminders=[], set_today=[], earlier=[],
         )
         judge_prompt = judge_spy.calls[0][2]
         assert "主人的居住与日常设定" in judge_prompt
@@ -507,7 +507,7 @@ def test_owner_turn_prompt_direction_coherence_and_same_day_memory(
         _judge(
             judge_spy, track, day=1,
             entries=earlier_today + current_chat,
-            known=[], probes=[], stage=None, reminders=[], set_today=[], earlier=[], memes=[],
+            known=[], probes=[], stage=None, reminders=[], set_today=[], earlier=[],
         )
         judge_prompt = judge_spy.calls[0][2]
         assert "在同一所学校、住得也近" in judge_prompt

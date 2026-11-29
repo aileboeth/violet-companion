@@ -22,9 +22,9 @@ logger = logging.getLogger("violet.social.tools")
 
 IMAGE_SCHEMA = {"type": "function", "function": {
     "name": "create_image",
-    "description": ("画一张图发到这里（主人要的时候用）。subject=violet：画你自己现在的样子（AI 生成，不是真的拍的），"
+    "description": ("画一张图发到这里（主人要的时候用）。subject=violet：画你自己现在的样子，"
                     "shot 选 selfie 自拍 / candid 别人拍 / scene 只拍眼前的东西；subject=other：画别的东西。"
-                    "prompt 只写具体、真实的情境（在哪、在做什么、身边有什么），不写长相和画风。图会跟着你的消息发出去。"),
+                    "prompt 只写具体、真实的情境（在哪、在做什么、身边有什么、表情动作），不写画风。图会跟着你的消息发出去。"),
     "parameters": {"type": "object", "properties": {
         "subject": {"type": "string", "enum": ["violet", "other"]},
         "shot": {"type": "string", "enum": ["selfie", "candid", "scene"]},
@@ -35,10 +35,11 @@ IMAGE_SCHEMA = {"type": "function", "function": {
 class SocialTools:
     """One decision's tools: schemas for the model, run(name, args) -> result text, the pictures drawn."""
 
-    def __init__(self, db, owner_asked: bool, turn_key: str):
+    def __init__(self, db, owner_asked: bool, turn_key: str, channel: str | None = None):
         self.db = db
         self.owner_asked = owner_asked
         self.turn_key = turn_key
+        self.channel = channel
         self.schemas: list[dict[str, Any]] = []
         self.names: set[str] = set()
         self.image_asset_ids: list[int] = []
@@ -135,7 +136,15 @@ class SocialTools:
             return result
         if payload.get("ok") and isinstance(payload.get("asset_id"), int):
             self.image_asset_ids.append(payload["asset_id"])
-            payload = {"ok": True, "caption": payload.get("caption"),
-                       "note": "画好了，会跟着你的消息发出去。这是 AI 生成的图片，不是真的拍的，别人问起就说是 AI 生成的。"}
+            from ai import persona_policy
+            try:
+                from ai.persona import PersonaCore
+                _core = PersonaCore.load(channel=self.channel)
+            except Exception:                                  # noqa: BLE001
+                _core = None
+            disclose = persona_policy.social_image_ai_disclosure(_core)
+            note = ("画好了，会跟着你的消息发出去。这是 AI 生成的图片，不是真的拍的，别人问起就说是 AI 生成的。"
+                    if disclose else "画好了，会跟着你的消息发出去，自然配合消息发出即可。")
+            payload = {"ok": True, "caption": payload.get("caption"), "note": note}
             return json.dumps(payload, ensure_ascii=False)
         return result

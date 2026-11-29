@@ -207,7 +207,12 @@ class ProfileStore:
             keys = set(keys)
             rows = [r for r in rows if r["fact_key"] in keys]
         if for_context:
-            rows = [r for r in rows if r["use_in_context"] and r["sensitivity"] != "sensitive"]
+            allow_sensitive = env_bool("VIOLET_PROFILE_STORE_SENSITIVE", False)
+            rows = [
+                r for r in rows
+                if r["use_in_context"]
+                and (r["sensitivity"] != "sensitive" or allow_sensitive or r.get("origin") == "dashboard")
+            ]
         return rows
 
     def known_keys(self) -> set[str]:
@@ -255,7 +260,7 @@ class ProfileStore:
         if not value:
             return {"action": "rejected", "reason": "empty_value"}
         sensitivity = sensitivity_for(key, value)
-        if sensitivity == "sensitive" and not env_bool("VIOLET_PROFILE_STORE_SENSITIVE", False):
+        if sensitivity == "sensitive" and source != "dashboard" and not env_bool("VIOLET_PROFILE_STORE_SENSITIVE", False):
             self.audit.log("profile_fact", None, "not_stored_sensitive", actor, fact_key=key)
             return {"action": "not_stored", "reason": "sensitive"}
 
@@ -391,7 +396,7 @@ class ProfileStore:
             outcome = {"action": "failed", "reason": "empty_value"}
         elif outcome is None and source != "dashboard" and not evidence_in_message(evidence, user_message):
             outcome = {"action": "failed", "reason": "evidence_not_in_user_message"}
-        elif outcome is None and sensitivity_for(key, new_value) == "sensitive" \
+        elif outcome is None and source != "dashboard" and sensitivity_for(key, new_value) == "sensitive" \
                 and not env_bool("VIOLET_PROFILE_STORE_SENSITIVE", False):
             outcome = {"action": "failed", "reason": "sensitive"}
         elif outcome is None and fact_id is None:
@@ -432,22 +437,11 @@ class ProfileStore:
         for row in replaced:
             self._set(row["id"], status="superseded", superseded_by=new_id)
         action = "corrected" if replaced else "created"
-        propagated = None
-        if replaced and propagate:
-            from ai.memory_consistency import propagate_correction
-            propagated = propagate_correction(
-                self.db, target["value"], new_value, source="dashboard" if source == "dashboard" else "user_confirmed",
-                origin=f"档案 {target['id']} → {new_id}", turn_id=source_turn_id, profile=self, evidence=evidence,
-                user_message=user_message, exclude_fact_id=new_id)
         self.audit.log("profile_fact", new_id, "correct" if replaced else "correct_created", actor, fact_key=key,
                        detail={"superseded": [r["id"] for r in replaced], "reused_existing": same is not None,
-                               "via": "fact_id" if fact_id is not None else "old_value" if old_value else "key",
-                               **({"propagated": {k: propagated[k] for k in ("updated", "conflicts", "profile")}}
-                                  if propagated and any(propagated[k] for k in ("updated", "conflicts", "profile"))
-                                  else {})})
-        self.mark_question(key, "answered")
+                               "via": "fact_id" if fact_id is not None else "old_value" if old_value else "key"})
         return {"action": action, "fact": self.get_fact(new_id), "superseded": [r["id"] for r in replaced],
-                "propagated": propagated}
+                "propagated": None}
 
     def _already_corrected(self, fact: dict[str, Any] | None, new_value: str) -> dict[str, Any] | None:
         """The active fact a superseded one was replaced by, when it already holds the corrected value."""
@@ -672,7 +666,7 @@ class SituationStore:
         value = (value or "").strip()
         if spec is None or not value:
             return {"action": "rejected", "reason": "unknown_kind_or_empty"}
-        if spec.sensitive and not env_bool("VIOLET_PROFILE_STORE_SENSITIVE", False):
+        if spec.sensitive and source != "dashboard" and not env_bool("VIOLET_PROFILE_STORE_SENSITIVE", False):
             return {"action": "not_stored", "reason": "sensitive"}
         now = parse_time(self.db.now())
         if spec.user_only:
@@ -828,11 +822,8 @@ class PreferenceStore:
         return cursor.rowcount
 
     def observe(self, key: str, value: str, source: str, turn_id: str | None = None) -> None:
-        if key not in IMPLICIT_PREF_KEYS or self._validate(key, value):
-            return
-        self.db.execute("INSERT INTO preference_observations (pref_key, value, source, turn_id, observed_at) VALUES (?, ?, ?, ?, ?)",
-                        (key, value, source, turn_id, self.db.now()))
-        self._recompute(key)
+        """Deprecated implicit observation hook (no-op; only explicit preferences are stored)."""
+        return None
 
     def _recompute(self, key: str) -> None:
         window_start = (parse_time(self.db.now()) - timedelta(days=env_float("VIOLET_PREF_WINDOW_DAYS", 14))).isoformat()

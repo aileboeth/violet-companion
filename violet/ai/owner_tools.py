@@ -85,8 +85,7 @@ def query_memory(db, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def has_memories(db) -> bool:
-    from ai import test_mode
-    return not test_mode.active() and db.has_searchable_event_memories()
+    return db.has_searchable_event_memories()
 
 
 _WHEN_RE = re.compile(

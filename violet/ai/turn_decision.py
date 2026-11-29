@@ -25,11 +25,11 @@ import threading
 import time
 from typing import Any
 
+from ai import persona_policy
 from ai.aux_llm import AuxLLM, AuxLLMConfig, AuxLLMError
 from ai.memory_model import classify_reply, nothing_to_remember
 from ai.persona import PersonaCore
 from ai.settings import env_float, env_int, env_str
-from ai.story_director import _safe_nested
 from ai.story_recorder import might_touch_story
 from ai.story_store import (
     StoryStore,
@@ -210,9 +210,6 @@ def should_decide(
     active_arc: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     """Cheap zero-LLM gate deciding whether Layer 1 runs synchronously on this turn."""
-    from ai import test_mode
-    if test_mode.active():
-        return False, "test_mode"
     mode = decision_mode()
     if mode == "off":
         return False, "mode_off"
@@ -245,14 +242,12 @@ def should_decide(
             if _should_probe_seeded(db, arc, msg):
                 return True, "seeded_periodic_probe"
 
-    if len(msg) >= 16 and _COMPLEX_INTENT_RE.search(msg):
-        return True, "complex_intent"
     return False, "mundane_fast_path"
 
 
 def available_tool_hints(db, direct_tools: list[str] | None = None) -> list[str]:
     """Return real tool names currently available to ChatAgent so Layer 1 only suggests valid tools."""
-    from ai import memes, mood, owner_tools, stickers
+    from ai import mood, owner_tools, stickers
     from ai.images.service import images_enabled
 
     names: list[str] = []
@@ -261,10 +256,6 @@ def available_tool_hints(db, direct_tools: list[str] | None = None) -> list[str]
     names.extend(["set_reminder", "cancel_reminder"])
     if mood.enabled():
         names.append("note_feeling")
-    if memes.enabled():
-        names.append("remember_meme")
-        if memes.wiki_available() or memes.own_list(db):
-            names.append("look_up_meme")
     if stickers.enabled() and db.fetch_one("SELECT 1 FROM stickers WHERE enabled = 1 LIMIT 1"):
         names.append("find_stickers")
     if images_enabled():
@@ -304,7 +295,7 @@ def format_decision_note(decision: dict[str, Any]) -> str:
         f"{TURN_DECISION_HEADER}\n"
         f"{body}\n"
         "规则：消化后完全用角色自己的自然口吻聊天（每次1-3条短消息，别每句重复称呼对方，别每句都用“……”开头），"
-        "严禁声称已发出或发送照片/图片/截图/文件，绝不照念以上文字，也不提“大纲/决断/策略/工具”。"
+        "未实际调用发图工具成功前不要声称已发出或发送照片/图片/截图/文件，绝不照念以上文字，也不提“大纲/决断/策略/工具”。"
     )
 
 
@@ -385,12 +376,16 @@ def decide_turn(
             "he_direction": arc.get("he_direction"),
         }
 
+    id_line = persona_policy.turn_decision_identity_line(core)
+    identity_clause = f"身份规则：{id_line}\n" if id_line else ""
+    rules_line = persona_policy.story_director_rules()
+    resolve_action = "resolve_he" if persona_policy.story_ending() == "he" else "resolve_arc"
     system = (
         "你是虚拟伴侣对话的第一层【回合决断导演】。你【不直接和用户说话】，只做冷静快速的局势判断，"
         "供第二层【聊天模型】照着演戏，防止聊天模型忘大纲、提前剧透、人设跑偏或漏用关键工具。\n"
-        "硬性红线：严禁建议自伤/威胁/跟踪/悲剧BE；绝不自称物理真人或活人（被问是否AI时按人设坦率承认、装傻或岔开均可）；"
-        "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
-        "严禁提前剧透 future_acts_preview 里尚未发生的后续章节；"
+        f"{rules_line}\n"
+        f"{identity_clause}"
+        "剧情与对话规则：严禁提前剧透 future_acts_preview 里尚未发生的后续章节；"
         "若对方此刻在聊普通日常或换了话题，必须优先顺着对方聊、绝不强行把话题拽回剧情；"
         "但当 trigger_reason 为 seeded_periodic_probe 且 active_arc.status 为 seeded、当前气氛自然时，"
         "可选择 act_action='reveal_hint'，在顺着对方聊的同时轻带一丝可察觉的小异常，点到即止、把追问权留给对方。\n"
@@ -400,7 +395,7 @@ def decide_turn(
         "3. suggested_tools 只能从 available_tools 里挑选确实需要的工具名，不需要工具就输出空数组 []。\n"
         "只输出一个紧凑 JSON 对象：\n"
         '{"story_relevance": "none|subtle|direct", '
-        '"act_action": "hold|reveal_hint|advance_act|climax_push|resolve_he|pause_for_user", '
+        f'"act_action": "hold|reveal_hint|advance_act|climax_push|{resolve_action}|pause_for_user", '
         '"emotion_tone": "本轮情绪基调(<=28字)", '
         '"character_note": "人设反差/语气微调提醒(<=40字，不写小说动作指令)", '
         '"response_plan": "本轮聊天怎么接、推进到什么程度(<=75字，不写物理舞台动作、不重复近期问句)", '
@@ -429,7 +424,7 @@ def decide_turn(
     _record_decision_success()
     if not isinstance(out, dict):
         return {"ran": True, "outcome": "invalid", "reason": reason, "model": model, "note": ""}
-    if not _safe_nested(out):
+    if not persona_policy.is_safe_story_draft(out):
         logger.warning("[turn_decision] rejected unsafe decision output")
         return {"ran": True, "outcome": "rejected_unsafe", "reason": reason, "model": model, "note": ""}
 

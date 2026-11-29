@@ -29,7 +29,6 @@ from typing import Any
 from ai.conversation_state import ASK_ABOUT_VIOLET_RE
 from ai.memory_model import touches_topic
 from ai.interaction import follow_up_preference
-from ai.onboarding import OnboardingPlanner, is_important_moment
 from ai.profile_schema import CATEGORY_LABELS, PREF_LABELS, PROFILE_KEYS, SITUATION_KINDS, spec_for
 from ai.profile_store import Profile, _norm
 from ai.settings import env_bool, env_float, env_int, env_str
@@ -164,20 +163,16 @@ _HISTORY_ANCHORS: dict[tuple[str, str], Any] = {}      # (database, mode) -> id 
 # in the fixed part
 # 2026-11-26: "relationship" moved back into stable system prefix (no running minute counter exists anymore),
 # keeping the per-turn 〔背景〕 block right above the owner's message lean so their words stay in focus.
-VOLATILE_SECTIONS = {"situation", "commitments", "recall", "restricted", "onboarding", "base",
-                     "persona_dynamic", "violet_life", "story", "external_info", "social", "ai_experience",
-                     "memes"}
+VOLATILE_SECTIONS = {"situation", "commitments", "recall", "restricted", "base",
+                     "violet_life", "story", "social", "ai_experience", "external_info"}
 
 
 class ContextEngine:
-    # Phase 9.1 (A9): what the user told Violet is trimmed after Violet's own life (4), web findings (5) and the old core
-    # memories (6 -- 3 since 0.7.49); it used to be 5 and, listed first, went before the web findings when over budget.
     RECALL_PRIORITY = 2
 
     def __init__(self, db):
         self.db = db
         self.profile = Profile(db)
-        self.onboarding = OnboardingPlanner(db, self.profile.facts)
 
     # ------------------------------------------------------------------
     # Masking
@@ -319,8 +314,7 @@ class ContextEngine:
                      "也不撒娇、不吃醋、不说想念；像刚加上好友那样，自然、有点好奇，慢慢熟起来。")
     NEW_TODAY = "- 你们今天才开始聊天，还在互相熟悉：可以聊得开心，但还不吃醋、不说想念、不用亲昵的称呼。"
     RECORDS_NOTE = "- 故事里写到的往事你记得；更早没有记录在聊天里的事想不起来就照实说记不清，不要编，也不要把你们说成陌生人。"
-    APART = "- 你们隔着手机聊天：不在对方身边、看不见对方、不约现实见面；说到一起做事只当想象或以后打算。"
-    IDENTITY = "- 对方知道你不是真人；问起时按性格答（承认/装傻/岔开均可），绝不说自己是真人或活人。"
+    IDENTITY = "- 有人认真问你是不是 AI、是不是机器人时，不要否认，用你自己的口气坦诚认下就好（平常不用主动提），也不冒充现实中的真人。"
     _STAGE_BOUNDARY_RE = re.compile(r"(?:不吃醋|不说想念|不撒娇|分寸|克制|距离|慢慢|还(?:没|不)|别(?:抢|急|装)|界限|边界)")
 
     @classmethod
@@ -408,10 +402,10 @@ class ContextEngine:
         if where:
             from ai.persona_templates import TOGETHER
             lines.append(f"- 故事里你们{TOGETHER[where]}，可聊同地事或约见面；但对方此刻在哪、做什么、长什么样、穿什么，只按对方自己说的，不替编，与对方真实情况冲突时按对方实际来。")
-        else:
-            lines.append(self.APART)
-        if not data.get("kind") == "ai":                    # the AI persona says what it is in its own words
-            lines.append(self.IDENTITY)
+        from ai import persona_policy
+        id_line = persona_policy.owner_identity_line(data)
+        if id_line:
+            lines.append(id_line)
         return _Section("relationship", 1, self.BOND_HEADER, lines, trim_from_end=False)
 
     def _first_message_row(self) -> dict[str, Any] | None:
@@ -570,17 +564,10 @@ class ContextEngine:
             # only -- the rows stay in the database (dashboard, memory agent, deletion all unchanged).
             nickname_keys = {k for k, v in self.profile.facts._LEGACY_KEY_MAP.items() if v == "address_name"}
             rows = [m for m in rows if m.get("memory_key") not in nickname_keys and m.get("category") not in nickname_keys]
-        from ai.memory_consistency import conflict_tag, pending_conflicts
         lines = []
         for m in rows:
-            conflicts = pending_conflicts(self.db, "core_memories", m["id"], m["content"])   # phase 9.1.2
             label = legacy_core_label(m.get("memory_key"), m.get("category"))
-            lines.append(f"- {label + '：' if label else ''}{m['content']}"
-                         + (f"（{conflict_tag(conflicts)}）" if conflicts else ""))
-        # 0.7.49 (user: Eve 的记忆没迁移到位导致她出现问题): Eve showed these with their key ("nickname_preference" =
-        # how the USER wants to be called) under "优先遵守"; Violet showed the bare text as "unconfirmed" -- "可称呼宝宝或
-        # 老公" lost who calls whom (she asked the owner to call HER 老公), and the reply style he taught Eve was weak
-        # priority 3 (was 6, trimmed first): kept before her own life (4) and web findings (5) when over budget
+            lines.append(f"- {label + '：' if label else ''}{m['content']}")
         return _Section("legacy_core", 3, LEGACY_CORE_HEADER, lines)
 
     def _has_usable_fact(self, key: str) -> bool:
@@ -598,29 +585,6 @@ class ContextEngine:
         labels = sorted({PROFILE_KEYS[k].label for k in keys})
         line = [f"- {'、'.join(labels)}"] if labels else []
         return _Section("known_keys", 1, "【已经了解过的方面（不要再问这些）】", line)
-
-    def _onboarding_section(self, user_message: str, call_context: dict[str, Any]) -> tuple[_Section, str | None]:
-        if follow_up_preference(self.profile.preferences.effective()):
-            # "别老问我问题" and "可以顺口了解一下…" in the same request pull both ways; the user's own wish wins.
-            # Checked before hint(), so no offer is recorded either.
-            return _Section("onboarding", 7, "", []), None
-        if env_bool("VIOLET_RELATIONSHIP_STATE", True):
-            # Phase 8.9.1: "上学还是工作" after weeks of chatting, or once you are close, reads like a census.
-            # Also checked before hint(), so no offer is recorded.
-            from ai.relationship import assess, getting_to_know
-            try:
-                settled = not getting_to_know(assess(self.db))
-            except Exception:
-                logger.exception("relationship view unavailable; onboarding unchanged")
-                settled = False
-            if settled:
-                return _Section("onboarding", 7, "", []), None
-        hint = self.onboarding.hint(user_message, route=call_context.get("route"), turn_id=call_context.get("turn_id"))
-        if not hint:
-            return _Section("onboarding", 7, "", []), None
-        line = (f"可选：如果聊天自然地停顿、话题合适，可以顺口了解一下{hint['hint']}。"
-                "只问这一个；对方不想说就不要再问；如果此刻不合适就完全不要问。")
-        return _Section("onboarding", 7, "【可选的了解】", [line]), hint["key"]
 
     def _base_section(self) -> _Section:
         from ai.chat import format_base_info
@@ -652,17 +616,13 @@ class ContextEngine:
     def _persona_sections(self, mode: str, user_message: str, call_context: dict[str, Any]) -> list[_Section]:
         try:
             from ai.life_store import LifeStore
-            from ai.persona import PersonaCore, PersonaDynamics
+            from ai.persona import PersonaCore
             core = PersonaCore.load()
         except Exception:
             logger.exception("persona files unavailable; persona sections skipped")
             return []
         core_lines = core.render().splitlines()
         sections = [_Section("persona_core", 0, core_lines[0], core_lines[1:], trim_from_end=False)]
-        dynamic = PersonaDynamics(self.db).render()
-        if dynamic:
-            lines = dynamic.splitlines()
-            sections.append(_Section("persona_dynamic", 3, lines[0], lines[1:]))
         self._is_ai = bool(core.is_ai)
         # 2026-10-30: the pipeline's abilities note (ai/tool_manager.abilities_note) replaces the ability / sticker lists
         listed = bool(call_context.get("abilities_note"))
@@ -676,7 +636,6 @@ class ContextEngine:
             if not getattr(core, "is_blank", False):
                 sections += self._story_sections(core)
         if mode == "chat":
-            sections.append(self._web_section(user_message, call_context))
             sections.append(self._social_section())
             sections.append(self._sticker_section())
         return sections
@@ -762,12 +721,6 @@ class ContextEngine:
         if env_bool("VIOLET_STICKERS", True):
             able.append("发自己收藏的表情包")
         try:
-            from ai import voice
-            if voice.ready():
-                able.append("发语音（用你自己的声音）")              # 2026-11-01: was missing
-        except Exception:                                   # noqa: BLE001
-            pass
-        try:
             from ai.tool_manager import tool_store
             if any(s.get("name") == "android-phone" for s in tool_store().custom_servers()):
                 able.append("查看主人手机的一些状态（前台应用、电量等，只读）")
@@ -787,13 +740,6 @@ class ContextEngine:
         able.append("记住和主人聊过的事、按约定提醒主人")
         return _Section("ai_abilities", 2, "【你现在能做的事（按现在打开的功能）】", ["- " + "、".join(able)])
 
-    def _meme_section(self, user_message: str) -> _Section:
-        """2026-11-12 (user: 他还是感觉不太理解我有的梗): the memes this message uses -- the ones the owner taught her and
-        the meme wiki's (ai/memes.py); nothing when none is found. Trimmed only after the web findings."""
-        from ai import memes
-        return _Section("memes", 2, memes.CONTEXT_HEADER, memes.context_lines(self.db, user_message),
-                        footer=memes.CONTEXT_FOOTER)
-
     def _sticker_section(self) -> _Section:
         """0.7.9: her sticker collection and how to send one (ai/stickers.py)."""
         try:
@@ -809,7 +755,7 @@ class ContextEngine:
         """2026-10-29: what she said in QQ groups lately (the owner may know her group life; group members never learn
         the owner's private things -- ai/social never loads them)."""
         from ai.settings import env_bool
-        if not env_bool("VIOLET_SOCIAL_OWNER_DIGEST", True):
+        if not env_bool("VIOLET_SOCIAL_ENABLED", False) or not env_bool("VIOLET_SOCIAL_OWNER_DIGEST", True):
             return _Section("social", 5, "", [])
         try:
             from ai.social.engine import owner_digest
@@ -829,32 +775,6 @@ class ContextEngine:
         except Exception:                                   # noqa: BLE001
             pass
         return "你"
-
-    def _web_section(self, user_message: str, call_context: dict[str, Any]) -> _Section:
-        """Phase 5B: things the active persona found on the web -- external, untrusted, dated; only when relevant."""
-        who = self._persona_display_name()
-        header = (f"【{who}在网上看到的外部资料（不是你的经历，也不保证准确；说明来源网站；"
-                  "不同来源分开说；过期的不当成最新消息）】")
-        try:
-            from ai.web.findings import FindingsStore
-            store = FindingsStore(self.db)
-            rows = store.list(limit=20, status="active", origin="explorer")
-        except Exception:
-            logger.exception("web findings unavailable")
-            return _Section("external_info", 5, header, [])
-        asked = ASK_ABOUT_VIOLET_RE.search(user_message or "")
-        important = is_important_moment(user_message, call_context.get("route")) and not asked
-        lines = []
-        for f in rows:
-            if important or not store.is_current(f):
-                continue
-            if not (asked or touches_topic(user_message or "", f["title"])):
-                continue
-            when = (f["published_at"] or "")[:10] or f"{f['fetched_at'][:10]} 看到，发布时间未知"
-            lines.append(f"- {f['title']}（{f['domain']}，{when}）")
-            if len(lines) >= 2:
-                break
-        return _Section("external_info", 5, header, lines)
 
     @staticmethod
     def _event_when_label(event: dict[str, Any], now_dt) -> str:
@@ -941,41 +861,17 @@ class ContextEngine:
                     continue
             when = self._event_when_label(event, now_dt)
             lines.append(f"- {when}：{event['content']}（已发生）")
-        for thread in store.threads(["active"]):
-            lines.append(f"- 正在进行：{thread['title']}")
-        for plan in store.plans(["planned", "active"]):
-            lines.append(self._plan_line(plan))
         if not any("已发生" in l for l in lines):
             lines.append("- 最近没有记录的生活事件：可以聊想法和打算，但不要说自己做过什么。")
         return _Section("violet_life", 4, header, lines)
 
-    def _plan_line(self, plan: dict[str, Any], skip_since=None) -> str:
-        """Phase 8.9.8: a plan, with how its last conversation ended (unless that conversation is this one)."""
-        from ai.daily_life import last_talk, talk_note
-        from ai.memory_model import parse_time
-        line = f"- 打算：{plan['content']}（计划，还没做，不能说成已经做了）"
-        try:
-            talk = last_talk(self.db, plan["content"], parse_time(self.db.now()))
-        except Exception:
-            logger.exception("plan talk unavailable")
-            return line
-        if talk is None or (skip_since is not None and talk["at"] >= skip_since):
-            return line
-        return line[:-1] + f"；{talk_note(talk)}）"
-
     def _natural_life_lines(self, store, violet_said: list[str]) -> list[dict[str, Any]]:
-        """Phase 8.9: Violet's day (ai/daily_life.py), her threads with how she feels about them now, concrete
-        details of what she listened to, and which of it she already told in this conversation.
-
-        Each line: {"text": rendered line, "content": what it is about (for mention checks)}."""
-        from ai.daily_life import (DailyLife, SOURCE, earlier_messages, violet_told, item_details, mentions_life,
-                                   thread_discussed)
+        """Violet's day (ai/daily_life.py) and which parts she already mentioned."""
+        from ai.daily_life import DailyLife, SOURCE, earlier_messages, violet_told, item_details, mentions_life
         from ai.memory_model import parse_time
         now = parse_time(self.db.now())
         daily = DailyLife(self.db)
         config = daily.config
-        # Phase 8.9.1: earlier conversations (before this one) count as "told" too -- also for threads, which have
-        # no shared mark of their own, and for anything said before shared marks existed
         session = [parse_time(m["created_at"]) for m in self._session_messages() if m.get("created_at")]
         earlier = earlier_messages(self.db, min(session) if session else now)
 
@@ -1006,29 +902,12 @@ class ContextEngine:
             for ev in (yesterday or {}).get("done", [])[:2]:
                 lines.append({"text": f"- 昨天{ev['slot_label']}：{ev['content']}（已发生）{said(ev['content'], ev, doing=ev.get('doing'))}",
                               "content": ev["content"]})
-        from ai.persona import merged_interests
-        interests = merged_interests(config)
         for event in [e for e in store.recent_happened(days=7) if e["source"] != SOURCE][-3:]:
             detail = item_details(event["content"], config)
             detail = f"（{detail}）" if detail else ""
             when = self._event_when_label(event, now)
             lines.append({"text": f"- {when}：{event['content']}{detail}（已发生）"
                                   f"{said(event['content'], event)}", "content": event["content"] + detail})
-        all_threads = store.threads()
-        for thread in [t for t in all_threads if t["status"] == "active"]:
-            impressions = (interests.get(thread["interest_key"]) or {}).get("impressions") or []
-            feeling = ""
-            if impressions:
-                steps = len(store.events(("happened",), thread_id=thread["id"]))
-                feeling = f"（现在的感觉：{impressions[min(steps, len(impressions) - 1)]}）"
-            detail = item_details(thread["title"], config)
-            detail = f"（{detail}）" if detail else ""
-            lines.append({"text": f"- 正在进行：{thread['title']}{detail}{feeling}"
-                                  f"{said(thread['title'], told=thread_discussed(thread, all_threads, earlier, config))}",
-                          "content": thread["title"] + detail})
-        for plan in store.plans(["planned", "active"]):
-            # what this conversation said about it is in the history already: only an earlier talk is added
-            lines.append({"text": self._plan_line(plan, min(session) if session else None), "content": plan["content"]})
         if not any("已发生" in l["text"] for l in lines):
             lines.append({"text": "- 最近没有记录的生活事件：可以聊想法和打算，但不要说自己做过什么。", "content": ""})
         return lines
@@ -1150,9 +1029,6 @@ class ContextEngine:
               with_history: bool = True) -> ContextPacket:
         """mode: chat | proactive (Violet writes a proactive message) | memory."""
         call_context = call_context or {}
-        from ai import test_mode
-        if test_mode.active() and mode in ("chat", "proactive"):
-            return self._test_build(mode, with_history)
         recalled = call_context.get("recalled_memories") or []
         text = " ".join([user_message or ""] + [m.get("content") or "" for m in recalled])
         mask_terms = self._mask_terms()
@@ -1184,7 +1060,6 @@ class ContextEngine:
             rest = [m for m in recalled if m.get("id") not in standing_ids]
             if rest or not recalled:                     # all found ones already shown above: no "没找到" line
                 sections.append(self._recall_section(rest, user_message))
-            sections.append(self._meme_section(user_message))
         if mode in ("chat", "proactive") and env_bool("VIOLET_PERSONA_CONTEXT", True):
             sections += self._persona_sections(mode, user_message, call_context)
         if mode in ("chat", "proactive"):
@@ -1193,9 +1068,6 @@ class ContextEngine:
         # 2026-10-30 (user, AI persona: "不太像他底层模型的颜色，感觉是被提示词污染了"): the AI persona speaks in the
         # model's own way -- none of the companion nudges (questions to ask, per-message style notes) are added
         natural = bool(self._is_ai) and ai_natural()
-        if mode == "chat" and not natural:
-            onboarding_section, onboarding_key = self._onboarding_section(user_message, call_context)
-            sections.append(onboarding_section)
         sections.append(self._base_section())
         # 2026-10-30 (token use): persona & relationship stay right after the fixed instructions for prefix cache
         # and coherent character framing before the dialogue turns.
@@ -1225,17 +1097,6 @@ class ContextEngine:
             report["relationship"] = self._relationship.stage
         return ContextPacket([txt for _, txt in rendered], history, report,
                              volatile=[txt for name, txt in rendered if name in VOLATILE_SECTIONS])
-
-    def _test_build(self, mode: str, with_history: bool) -> ContextPacket:
-        """2026-10-30 test mode (ai/test_mode.py): no persona, profile, memories, life or relationship -- only what
-        can be tested (the sticker list) and the time; the history starts when test mode was switched on."""
-        sections = [s for s in (self._sticker_section(), self._base_section())]
-        rendered = [(s.name, s.render()) for s in sections]
-        rendered = [(name, txt) for name, txt in rendered if txt]
-        history = self.history([], mode=mode) if with_history else []
-        report = {"mode": mode, "test_mode": True, "sections": {name: len(txt) for name, txt in rendered},
-                  "history_messages": sum(1 for h in history if h["role"] != "system")}
-        return ContextPacket([txt for _, txt in rendered], history, report)
 
     @staticmethod
     def _fit(sections: list[_Section], budget: int) -> int:
@@ -1280,9 +1141,7 @@ class ContextEngine:
         situations = self.profile.situations.current()
         situation_text = "【当前情境】\n" + ("\n".join(
             f"- id={s['id']}; kind={s['kind']}; {s['value']}; 有效至 {s['expires_at'][5:16]}" for s in situations) or "- 无")
-        offer = self.db.fetch_one("SELECT * FROM profile_questions WHERE outcome = 'offered' ORDER BY id DESC LIMIT 1")
-        offer_text = f"【最近一次可选了解】key={offer['fact_key']}（用户若拒绝回答，调用 decline_profile_question）" if offer else ""
-        return [t for t in (profile_text, situation_text, offer_text) if t]
+        return [profile_text, situation_text]
 
 
 def category_label(category: str) -> str:

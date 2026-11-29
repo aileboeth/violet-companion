@@ -23,17 +23,17 @@ def data_dir(tmp_path, monkeypatch):
 def test_common_settings_exist_and_the_rest_is_advanced():
     from ai.control_config import BY_KEY, COMMON_KEYS, SETTINGS
     assert COMMON_KEYS <= set(BY_KEY)
-    assert 15 <= len(COMMON_KEYS) <= 25 < len(SETTINGS)
+    assert 15 <= len(COMMON_KEYS) <= 30 < len(SETTINGS)
     assert BY_KEY["VIOLET_SOCIAL_OBEY_OWNER"].default is True and BY_KEY["VIOLET_SOCIAL_OBEY_OWNER"].public()["common"]
     assert BY_KEY["LLM_MAX_RETRY_ATTEMPTS"].public()["common"] is False
-    js = open(os.path.join(os.path.dirname(__file__), "..", "wx_ilink_py", "static", "control.js"), encoding="utf-8").read()
-    # 2026-11-01: no separate "高级设置" -- the rest of each group follows its common settings
-    assert "set-advanced" not in js and "s.common" in js and "不常改的" in js
+    js = open(os.path.join(os.path.dirname(__file__), "..", "web", "static", "app", "views", "system.js"), encoding="utf-8").read()
+    assert "s.common" in js
 
 
 # ------------------------------------------------------------------------------------------------ the owner in groups
 
 def test_owner_rules_only_with_a_known_owner_and_the_switch_on(db, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     from ai.social import prompts
     from ai.social.store import SocialStore
     conv = SocialStore(db).conversation("napcat", "group", "501", "群", default_mode="auto")
@@ -110,8 +110,5 @@ def test_switching_persona_with_a_clear_memory_turns_the_page(db, data_dir):
 # ------------------------------------------------------------------------------------------------ the phone card
 
 def test_the_phone_server_lives_in_the_phone_card():
-    base = os.path.join(os.path.dirname(__file__), "..", "wx_ilink_py", "static")
-    tools = open(os.path.join(base, "control.js"), encoding="utf-8").read()
-    phone = open(os.path.join(base, "control_phone.js"), encoding="utf-8").read()
-    assert 'const PHONE_SERVER = "android-phone"' in tools and "s.name !== PHONE_SERVER" in tools
-    assert "window.renderPhoneTools" in phone and 'toolServerCard(s, "手机提供的工具")' in phone
+    js = open(os.path.join(os.path.dirname(__file__), "..", "web", "static", "app", "views", "models.js"), encoding="utf-8").read()
+    assert 'id: "phone-mcp"' in js and "/api/control/phone-mcp" in js

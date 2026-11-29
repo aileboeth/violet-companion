@@ -27,7 +27,6 @@ from openai import (
 
 from ai.chat import LLMConfig, violetdb
 from ai.mcp import MCPToolBridge, UNTRUSTED_TOOL_NOTICE, normalize_tool_result, server_applies_to_agent
-from ai.debug_visualizer import visualize_agent_output, visualize_error
 from ai.model_params import sanitize_assistant_message, strip_think
 from ai.settings import ENV_PATH as _ENV_PATH, env_bool, env_float, env_int
 
@@ -931,23 +930,6 @@ class BaseAgent:
             result = asyncio.run(self.run_async(user_message, **kwargs))
             if context.get("_actions"):                 # tools of this run that changed something (ai/owner_tools.py)
                 result["actions"] = list(context["_actions"])
-            # Visualize output
-            extra_info = {
-                "user_message": user_message,
-                "call_context": call_context,
-            } if call_context else {"user_message": user_message}
-            visualize_agent_output(
-                agent_name=self.__class__.__name__,
-                output=result,
-                extra_info=extra_info,
-            )
             return result
-        except Exception as e:
-            visualize_error(
-                agent_name=self.__class__.__name__,
-                error=e,
-                context={"user_message": user_message, "call_context": call_context},
-            )
-            raise
         finally:
             _CALL_CONTEXT.reset(token)

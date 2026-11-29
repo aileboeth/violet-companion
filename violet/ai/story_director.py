@@ -4,7 +4,7 @@ Drives novel-like multi-day story arcs with:
   * Seeded start + freeform LLM adaptation and original sequel arcs once seeds are explored
   * 3 configurable paces (slow / normal / fast)
   * Relationship-stage gating (bypassed in fast test mode or explicit admin manual advance)
-  * Mandatory Happy Ending (HE) direction and strict safety redlines (zero self-harm / stalking / isolation)
+  * Configurable story boundary & ending policies via ai.persona_policy (relaxed/standard/mild; open/he)
   * Reuse of CHAT_LLM_MODEL via AuxLLM with daily call & token budgets (graceful seed fallback when offline)
 """
 
@@ -16,6 +16,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
+from ai import persona_policy
 from ai.aux_llm import AuxLLM, AuxLLMConfig, AuxLLMError
 from ai.memory_model import parse_time
 from ai.persona import PersonaCore
@@ -33,28 +34,8 @@ from ai.story_store import (
 
 logger = logging.getLogger("violet.story")
 
-# Hard safety redline check for director-generated story drafts (never allow self-harm, stalking, or tragic BE)
-_UNSAFE_STORY_RE = re.compile(
-    r"(伤害自己|自伤|自残|轻生|自杀|割腕|跳楼|不想活|消失给你看|跟踪|窃听|偷窥|下药|囚禁|(?<!道德)(?<!情感)(?<!亲情)(?<!情绪)绑架|绝症|车祸身亡"
-    r"|偷翻[^，。！？；\n]{0,4}手机|翻看?(?:他|她|对方)(?:的)?手机|偷看[^，。！？；\n]{0,4}聊天记录"
-    r"|删掉[^，。！？；\n]{0,6}(?:好友|朋友)|拉黑[^，。！？；\n]{0,6}(?:好友|朋友)"
-    r"|把[^，。！？；\n]{0,6}(?:好友|朋友)[^，。！？；\n]{0,4}(?:删掉|删除|拉黑)|不许[^，。！？；\n]{0,6}来往"
-    r"|不知道(?:自己)?会做出?什么)"
-)
-_NEGATION_RE = re.compile(
-    r"(?:绝不|严禁|不得(?!不)|禁止|不要|不出现|避免|不写|杜绝|切忌|不)"
-)
-_CLAUSE_BREAK_RE = re.compile(r"[，,。！？!?；;…\n]")
-_NEGATION_BREAK_RE = re.compile(
-    r"(否则|不然|要不然|威胁(?:对方|他|她|你|我|说|称|要|逼)|打算|准备|决定|悄悄|偷偷|竟然|居然|反而|但是|但|却|就会|于是)"
-)
-_BARE_BU_COND_BEFORE_RE = re.compile(r"(?:如果|要是|假如|倘若|万一|一旦|只要|哪怕|就算|趁|因为|由于)")
-_BARE_BU_STEM_BEFORE_RE = re.compile(r"(?:受|忍|禁|情|免|顾|管|怪|说|来|得|舍|恨|岂|莫)$")
-_BARE_BU_NONPROHIB_TAIL_RE = re.compile(
-    r"^(?:了|住|及|自禁|得不|注意|留意|在|回|理|答|肯|愿|想|敢|甘|爽|开心|高兴|舒服|耐烦|放心|信任|顾|管|论|惜|择|知|懂|够|免|禁|行|好|对|听|给)"
-)
-_BARE_BU_BREAK_RE = re.compile(r"(?:就|才|便|所以|于是)")
-_BOUNDARY_FIELD_KEYS = frozenset({"reveal_boundary", "reveal_limit"})
+# Delegated to ai.persona_policy (kept as aliases for backward compatibility)
+_UNSAFE_STORY_RE = persona_policy._MILD_UNSAFE_STORY_RE
 _WEEKDAYS = "一二三四五六日"
 
 _NEXT_STATUS = {
@@ -94,51 +75,12 @@ def _director_fallback_model() -> str:
     )
 
 
-def _is_negated_match(text: str, start: int, *, lookback: int = 18) -> bool:
-    """Return True when an unsafe term at ``start`` is explicitly negated within the same clause."""
-    window_start = max(0, start - lookback)
-    prefix = text[window_start:start]
-    breaks = list(_CLAUSE_BREAK_RE.finditer(prefix))
-    if breaks:
-        prefix = prefix[breaks[-1].end():]
-    neg_matches = list(_NEGATION_RE.finditer(prefix))
-    if not neg_matches:
-        return False
-    for m in reversed(neg_matches):
-        token = m.group(0)
-        tail = prefix[m.end():]
-        if _NEGATION_BREAK_RE.search(tail):
-            continue
-        if token == "不":
-            before = prefix[:m.start()]
-            if (
-                _BARE_BU_COND_BEFORE_RE.search(before)
-                or _BARE_BU_STEM_BEFORE_RE.search(before)
-                or _BARE_BU_NONPROHIB_TAIL_RE.search(tail)
-                or _BARE_BU_BREAK_RE.search(tail)
-            ):
-                continue
-        return True
-    return False
-
-
 def _safe_text(text: str, *, boundary_field: bool = False) -> bool:
-    raw = text or ""
-    lookback = 48 if boundary_field else 18
-    for match in _UNSAFE_STORY_RE.finditer(raw):
-        if not _is_negated_match(raw, match.start(), lookback=lookback):
-            return False
-    return True
+    return persona_policy.is_safe_story_text(text, boundary_field=boundary_field)
 
 
 def _safe_nested(obj: Any, *, _field_key: str = "") -> bool:
-    if isinstance(obj, str):
-        return _safe_text(obj, boundary_field=(_field_key in _BOUNDARY_FIELD_KEYS))
-    if isinstance(obj, dict):
-        return all(_safe_nested(v, _field_key=str(k)) for k, v in obj.items())
-    if isinstance(obj, list):
-        return all(_safe_nested(v, _field_key=_field_key) for v in obj)
-    return True
+    return persona_policy.is_safe_story_draft(obj, _field_key=_field_key)
 
 
 def _extract_seed_cast(title: str, premise: str) -> list[str]:
@@ -179,6 +121,15 @@ def _fallback_outline_from_seed(
     title: str, premise: str, open_hook: str, he_direction: str
 ) -> dict[str, Any]:
     """Build a crisp 4-act adaptable outline when LLM is unavailable or omits acts."""
+    ending = persona_policy.story_ending()
+    if ending == "he":
+        act4_title = "温暖收束（HE）"
+        act4_summary = (he_direction or f"在对方陪伴下平稳渡过「{title}」，彼此更加信任")[:120]
+        act4_boundary = "轻松温暖地翻篇，沉淀成两人的共同回忆"
+    else:
+        act4_title = "尘埃落定"
+        act4_summary = (he_direction or f"顺着两人的互动与选择自然收束「{title}」，留出余韵与后续变化")[:120]
+        act4_boundary = "顺着互动与彼此选择自然收束，沉淀成这段关系里的真实经历"
     return normalize_outline(
         {
             "is_fallback": True,
@@ -205,15 +156,15 @@ def _fallback_outline_from_seed(
                     "stage": "climax",
                     "title": "关键抉择",
                     "summary": f"「{title}」走到必须正面面对与表态的节点，渴望得到对方的撑腰或答案",
-                    "reveal_boundary": "说出最深的害怕与在意，但绝不越过安全红线，把决定权留给两人的互动",
-                    "trigger": "两人合力正面回应或解开心结",
+                    "reveal_boundary": "说出最深的害怕与在意，把决定权留给两人的真实互动",
+                    "trigger": "两人正面回应或走向关键选择",
                 },
                 {
                     "act": 4,
                     "stage": "resolved",
-                    "title": "温暖收束（HE）",
-                    "summary": (he_direction or f"在对方陪伴下平稳渡过「{title}」，彼此更加信任")[:120],
-                    "reveal_boundary": "轻松温暖地翻篇，沉淀成两人的共同回忆",
+                    "title": act4_title,
+                    "summary": act4_summary,
+                    "reveal_boundary": act4_boundary,
                     "trigger": "风波尘埃落定",
                 },
             ],
@@ -404,20 +355,32 @@ class StoryDirector:
             if mode == "drama"
             else "偏轻起伏文艺日常：围绕书店、创作、校园生活、旧物或日常小波折，真实温暖不狗血"
         )
+        ending = persona_policy.story_ending()
+        rules = persona_policy.story_director_rules()
+        ending_goal = "结局必须是温暖 Happy Ending" if ending == "he" else "结局顺着两人互动自然走向、不强行包饺子"
+        act4_desc = (
+            "最后1幕 stage='resolved'（温暖 HE 收束）"
+            if ending == "he"
+            else "最后1幕 stage='resolved'（顺着两人互动与选择自然收束，可温暖化解也可留白或带余韵）"
+        )
+        he_field_desc = (
+            "预期的温暖 Happy Ending 收束方向(<=90字)"
+            if ending == "he"
+            else "预期的自然收束方向(<=90字，按人设与互动留出弹性)"
+        )
         system = (
-            "你是虚拟伴侣故事线的后台总导演，负责在故事开局一次性规划出一套【完整、前后伏笔呼应、慢热有代入感、结局必须是温暖 Happy Ending】的 4-5 幕分章活大纲。\n"
+            f"你是虚拟伴侣故事线的后台总导演，负责在故事开局一次性规划出一套【完整、前后伏笔呼应、慢热有代入感、{ending_goal}】的 4-5 幕分章活大纲。\n"
             f"题材风格：{tone_desc}。\n"
-            "硬性红线：绝不出现自伤/轻生/威胁、跟踪窃听、非法暴力、绝症车祸身亡或悲剧 BE；绝不替用户编造用户自己的行为；"
-            "严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；不与人设职业/学生身份冲突。\n"
+            f"{rules}\n"
             "时间与连续性红线：\n"
             "1. 严格对照 payload 中的 current_date（当前本地日期与星期几），严禁编造未来日期或未来星期几的已发生伏笔/钩子（例如今天是周五时，绝不可在 open_hook 或第1幕里写“周六傍晚……”或“明天已经……”；开场伏笔必须落在当前时间及之前）。\n"
             "2. past_shared_memories 中的内容均为已彻底完结的旧篇章，新故事线严禁把已解决的旧矛盾、旧危机或旧反派再次拉回来当新阻碍。\n"
             "3. premise_cast 仅用于本条故事线专属的新配角或关键剧情道具，严禁重复人设 self_description 里的常驻随身饰品或外貌习惯（如腕戴旧发绳、常抱的笔记本等），也严禁在 open_hook / next_turn_brief 里安排“攥着发绳/按灭屏幕/低头看手机/指尖发凉”等小说式动作舞台指令。\n"
-            "分幕结构要求：第1幕 stage='seeded'（轻伏笔不剧透）→ 中间 1-2 幕 stage='active'（露馅与波折升级，留给用户参与空间）→ 倒数第2幕 stage='climax'（关键抉择高潮）→ 最后1幕 stage='resolved'（温暖 HE 收束）。\n"
+            f"分幕结构要求：第1幕 stage='seeded'（轻伏笔不剧透）→ 中间 1-2 幕 stage='active'（露馅与波折升级，留给用户参与空间）→ 倒数第2幕 stage='climax'（关键抉择高潮）→ {act4_desc}。\n"
             "只输出一个 JSON 对象：\n"
             '{"title": "简短标题(<=20字)", "premise": "后台暗线设定(<=180字)", '
             '"open_hook": "第1幕开场轻伏笔(<=90字，初期不直接剧透，严格落在当前时间及之前)", '
-            '"he_direction": "预期的温暖 Happy Ending 收束方向(<=90字)", '
+            f'"he_direction": "{he_field_desc}", '
             '"next_turn_brief": "给第1幕开场聊天的简短导演提醒(<=65字)", '
             '"premise_cast": ["本条故事线专属配角或关键道具1(<=35字，不重复人设常驻饰品)", "专属配角或道具2"], '
             '"acts": [{"act": 1, "stage": "seeded", "title": "幕标题(<=16字)", "summary": "本幕核心进展(<=90字)", '
@@ -427,7 +390,7 @@ class StoryDirector:
             "current_date": _format_current_date(now_dt),
             "persona": self._persona_brief(),
             "mode": mode,
-            "user_preference": pref or "无特殊限制（HE 即可）",
+            "user_preference": pref or ("无特殊限制（HE 即可）" if ending == "he" else "无特殊限制（按人设与互动自然发展）"),
             "avoid_repeat_titles": past_titles,
             "past_shared_memories_note": "以下为已彻底完结的旧篇章（新故事线严禁把已解决的旧矛盾再次拉回来当新阻碍）",
             "past_shared_memories": [f"[已彻底完结的旧篇章] {m}" for m in past_memories],
@@ -499,32 +462,48 @@ class StoryDirector:
             for a in self.store.recent_resolved(limit=4)
             if a.get("resolved_summary") and int(a.get("id") or 0) != int(arc.get("id") or 0)
         ]
+        ending = persona_policy.story_ending()
+        rules = persona_policy.story_director_rules()
         if target_status == "resolved":
-            system = (
-                "你是故事导演，负责将当前剧情线温和、自然地收束为【温暖的 Happy Ending】。\n"
-                "必须尊重已坐实的剧情节点和大纲伏笔以及对方的态度/建议，严格对齐 current_date 当天时间线，不吃书、不突兀、不悲剧。\n"
-                "只输出 JSON：{\"final_beat\": \"收束节点事实(<=55字)\", "
-                "\"resolved_summary\": \"浓缩成1句以后两人都会记得的共同回忆(<=55字)\"}"
-            )
+            if ending == "he":
+                system = (
+                    "你是故事导演，负责将当前剧情线温和、自然地收束为【温暖的 Happy Ending】。\n"
+                    "必须尊重已坐实的剧情节点和大纲伏笔以及对方的态度/建议，严格对齐 current_date 当天时间线，不吃书、不突兀、不悲剧。\n"
+                    "只输出 JSON：{\"final_beat\": \"收束节点事实(<=55字)\", "
+                    "\"resolved_summary\": \"浓缩成1句以后两人都会记得的共同回忆(<=55字)\"}"
+                )
+            else:
+                system = (
+                    "你是故事导演，负责将当前剧情线顺着两人的真实互动与选择自然收束。\n"
+                    "必须尊重已坐实的剧情节点、大纲伏笔以及对方的态度/决定，严格对齐 current_date 当天时间线，不吃书、不强行洗白或包饺子，允许温暖化解、留白或带点余韵的自然结局。\n"
+                    "只输出 JSON：{\"final_beat\": \"收束节点事实(<=55字)\", "
+                    "\"resolved_summary\": \"浓缩成1句以后两人都会记得的共同经历(<=55字)\"}"
+                )
         else:
+            climax_goal = (
+                "推进至『关键转折/高潮』章节：矛盾或心结走到需要抉择或坦诚面对的临界点，留出让对方撑腰、出主意或接住她的空间（导向 Happy Ending）"
+                if ending == "he"
+                else "推进至『关键转折/高潮』章节：矛盾或心结走到需要抉择或正面碰撞的临界点，把选择权与走向交由两人的真实互动决定"
+            )
             stage_goal = (
                 "推进至『展开中』对应章节：抛出具体、合情合理的进展或小冲突，回收前文伏笔并让对方有切入点参与"
                 if target_status == "active"
-                else "推进至『关键转折/高潮』章节：矛盾或心结走到需要抉择或坦诚面对的临界点，留出让对方撑腰、出主意或接住她的空间（导向 Happy Ending）"
+                else climax_goal
             )
+            revise_hint = "（仍须保证温暖 HE）" if ending == "he" else "（顺着对方选择自然调整后续走向）"
             system = (
                 f"你是故事导演，负责对照完整分章大纲，把故事线自然推进到第 {target_act or 2} 幕（{stage_goal}）。\n"
+                f"{rules}\n"
                 "硬性规则：\n"
                 "1. 严格承接已坐实的 canon_beats 与对方态度 user_role，绝不吃书；"
-                "绝不出现自伤/轻生/跟踪/暴力/悲剧死亡；不替用户编造行为或回应；"
                 "已彻底完结的旧篇章（past_shared_memories）严禁把已解决的旧矛盾或旧反派再次拉回当前故事线当新阻碍。\n"
                 "2. 严格对齐 current_date 对应的当天日期与星期几：new_beat 只能写落在当前时间及之前的【幕后客观小事件/外部触发】（如她刚收到新短信或刚挂掉电话）；"
                 "严禁编造未来星期几的已发生钩子（如今天是周五时绝不可写“周六傍晚……”），"
-                "绝不可提前写成她已经向对方坦白、发了文件或对方已经回应，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可，"
+                "绝不可提前写成她已经向对方坦白、发了文件或对方已经回应，未实际调用发图工具成功前不声称已发出或发送照片/图片/截图/文件，"
                 "也绝不可在连续聊天中强行跳到“次日/第二天/隔天清晨”；"
                 "若此刻尚无新的幕后外部事件、只需引导下一轮由她亲口展开，必须将 new_beat 设为空字符串 \"\"。\n"
                 "3. 严禁在 open_hook / next_turn_brief 里安排“攥着发绳/按灭屏幕/低头看手机/指尖发凉”等小说式动作舞台指令，只交代心理悬念与沟通方向。\n"
-                f"4. 如果对方的真实选择让第 {target_act or 2} 幕及后续未发生的几幕需要微调，可在 revised_future_acts 中局部改写（仍须保证温暖 HE）；不需要改写就给空数组 []。\n"
+                f"4. 如果对方的真实选择让第 {target_act or 2} 幕及后续未发生的几幕需要微调，可在 revised_future_acts 中局部改写{revise_hint}；不需要改写就给空数组 []。\n"
                 "只输出 JSON：{\"new_beat\": \"符合当前时间线的幕后外部小触发(无则空串，<=55字)\", "
                 "\"open_hook\": \"此刻她心里的悬念或情绪锚点(<=90字)\", "
                 "\"next_turn_brief\": \"给下一轮聊天层的简短导演提示(<=70字)\", "
@@ -655,6 +634,11 @@ class StoryDirector:
         chosen_seed = None if (prefer_free or not seeds) else seeds[0]
         draft = self._llm_new_arc(mode, chosen_seed, now_iso=ts)
 
+        default_dir = (
+            "在对方陪伴与支持下温暖化解，彼此更加信任。"
+            if persona_policy.story_ending() == "he"
+            else "顺着两人的真实互动与选择自然推进并收束。"
+        )
         if draft:
             arc_key = f"seed:{chosen_seed['key']}" if chosen_seed else f"free:{ts[:19]}"
             source = "seed" if chosen_seed else "free"
@@ -667,7 +651,7 @@ class StoryDirector:
                 tone=tone,
                 stage_min=stage_min,
                 premise=draft["premise"],
-                he_direction=draft.get("he_direction") or (chosen_seed or {}).get("he_direction") or "在对方陪伴与支持下温暖化解，彼此更加信任。",
+                he_direction=draft.get("he_direction") or (chosen_seed or {}).get("he_direction") or default_dir,
                 open_hook=draft["open_hook"],
                 outline=draft.get("outline"),
                 current_act=1,
@@ -681,7 +665,7 @@ class StoryDirector:
             seed_title = str(chosen_seed["title"])
             seed_premise = str(chosen_seed.get("premise") or "")
             seed_hook = str(chosen_seed.get("initial_hook") or "")
-            seed_he = str(chosen_seed.get("he_direction") or "在对方陪伴下温暖化解。")
+            seed_he = str(chosen_seed.get("he_direction") or default_dir)
             arc = self.store.create_arc(
                 arc_key=f"seed:{chosen_seed['key']}",
                 source="seed",
@@ -735,12 +719,21 @@ class StoryDirector:
         out = self._llm_advance(arc, target, target_act=target_act, now_iso=ts)
 
         if target == "resolved":
-            final_beat = str((out or {}).get("final_beat") or "").strip() or (
-                arc.get("he_direction") or f"在对方的陪伴下，顺利渡过了「{arc['title']}」"
-            )[:75]
-            summary = str((out or {}).get("resolved_summary") or "").strip() or (
-                f"一起面对并温暖化解了「{arc['title']}」"
+            is_he = persona_policy.story_ending() == "he"
+            fallback_beat = (
+                f"在对方的陪伴下，顺利渡过了「{arc['title']}」"
+                if is_he
+                else f"「{arc['title']}」在两人的互动中告一段落"
             )
+            fallback_summary = (
+                f"一起面对并温暖化解了「{arc['title']}」"
+                if is_he
+                else f"和对方一起经历了「{arc['title']}」"
+            )
+            final_beat = str((out or {}).get("final_beat") or "").strip() or (
+                arc.get("he_direction") or fallback_beat
+            )[:75]
+            summary = str((out or {}).get("resolved_summary") or "").strip() or fallback_summary
             resolved = self.store.resolve_arc(arc["id"], summary, final_beat=final_beat, boost_mood=True, now=ts)
             return {"outcome": "resolved", "used_llm": bool(out), "arc": resolved}
 
@@ -784,20 +777,26 @@ class StoryDirector:
         if not arc or arc["status"] not in _NEXT_STATUS:
             return {"outcome": "no_active_arc"}
         out = self._llm_advance(arc, "resolved", now_iso=ts)
-        final_beat = str((out or {}).get("final_beat") or "").strip() or (
-            arc.get("he_direction") or f"和对方一起温暖化解了「{arc['title']}」"
-        )[:75]
-        summary = str((out or {}).get("resolved_summary") or "").strip() or (
-            f"和对方一起平稳渡过了「{arc['title']}」"
+        is_he = persona_policy.story_ending() == "he"
+        fallback_beat = (
+            f"和对方一起温暖化解了「{arc['title']}」"
+            if is_he
+            else f"「{arc['title']}」在两人的互动中告一段落"
         )
+        fallback_summary = (
+            f"和对方一起平稳渡过了「{arc['title']}」"
+            if is_he
+            else f"和对方一起经历了「{arc['title']}」"
+        )
+        final_beat = str((out or {}).get("final_beat") or "").strip() or (
+            arc.get("he_direction") or fallback_beat
+        )[:75]
+        summary = str((out or {}).get("resolved_summary") or "").strip() or fallback_summary
         resolved = self.store.resolve_arc(arc["id"], summary, final_beat=final_beat, boost_mood=True, now=ts)
         return {"outcome": "resolved", "used_llm": bool(out), "arc": resolved}
 
     def tick(self, now: datetime | None = None) -> dict[str, Any]:
         """Background periodic check (called from LifeScheduler.tick() per scope)."""
-        from ai import test_mode
-        if test_mode.active():
-            return {"outcome": "test_mode"}
         if effective_mode(self.core) == "off":
             return {"outcome": "off"}
         now_dt = (

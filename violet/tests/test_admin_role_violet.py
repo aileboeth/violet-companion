@@ -18,7 +18,8 @@ def data_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def clean(db):
+def clean(db, monkeypatch):
+    monkeypatch.setenv("VIOLET_SOCIAL_ENABLED", "1")
     db.execute("DELETE FROM approvals")
     yield db
     db.execute("DELETE FROM approvals")

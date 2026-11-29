@@ -393,9 +393,9 @@ SET_SITUATION_SCHEMA = {
         "parameters": {
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "enum": ["location", "activity", "availability", "mood"],
+                "kind": {"type": "string", "enum": ["location", "activity", "availability", "mood", "health"],
                          "description": ("location=此刻在哪；activity=正在做什么；availability=接下来方不方便、有没有空"
-                                         "（在忙、请假、不去某节课、没课了）；mood=心情。")},
+                                         "（在忙、请假、不去某节课、没课了）；mood=心情；health=此刻身体状况（感冒、发烧、胃疼、晕车等短时不舒服，会自动过期）。")},
                 "value": {"type": "string"},
                 "evidence": {"type": "string", "description": "用户原话（逐字）。"},
                 "until": {"type": "string", "description": (

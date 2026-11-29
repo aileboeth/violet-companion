@@ -2,11 +2,11 @@
   "_title": "空白人设",
   "_summary": "没有名字、没有设定、没有记忆，在相处中慢慢长出来",
   "_order": 9,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "blank": true,
   "identity": {
     "name": "",
-    "virtual_declaration": "一个还没有名字和设定的虚拟角色，不冒充现实中的真人。",
+    "virtual_declaration": "一个还没有名字和设定的虚构角色。",
     "self_description": ""
   },
   "personality": [],

@@ -381,9 +381,8 @@ def test_web_content_blocks_multiline_zwsp_and_hidden_css():
     assert "VISIBLE_OP05" in p_css.text and "VISIBLE_FS09" in p_css.text
 
 
-def test_web_service_and_explorer_neutralize_search_results_and_encoded_pii(tmp_path, monkeypatch):
+def test_web_service_neutralizes_search_results_and_encoded_pii(tmp_path, monkeypatch):
     from ai.web.content import INJECTION_MARK
-    from ai.web.explorer import WebExplorer
     from ai.web.findings import FindingsStore
     from ai.web.providers import SearchResult
     from ai.web.service import WebConfig, WebService, clear_search_cache
@@ -417,56 +416,6 @@ def test_web_service_and_explorer_neutralize_search_results_and_encoded_pii(tmp_
     assert svc.leak_reason("https://example.org/p?e=alice%40example.com") == "private_email"
     assert svc.leak_reason("https://example.org/p?e=alice%2540example.com") == "private_email"
     assert svc.leak_reason("https://example.org/p?k=%73k-violet-super-secret-key-987654321") == "secret"
-
-    # WebExplorer defense-in-depth even if a custom service returns raw injection
-    class _RawSvc:
-        config = WebConfig(enabled=True)
-        def budget_left(self, kind):
-            return True
-        def search(self, query, **kw):
-            return {"ok": True, "provider": "raw", "results": [{
-                "url": "https://raw.example.org/a", "domain": "raw.example.org",
-                "title": inj_title, "snippet": inj_snippet, "published_at": None,
-            }]}
-        def fetch(self, url, **kw):
-            return {"ok": False}
-
-    cfg = {
-        "max_searches_per_day": 5, "max_fetches_per_run": 0, "run_after_hour": 0,
-        "topics": {"music": {"label": "音乐", "queries": ["独立音乐"], "explicitly_allowed": True}},
-        "llm_select": {"enabled": False}, "reading_record": {"enabled": False},
-    }
-    monkeypatch.setenv("VIOLET_WEB_EXPLORER", "1")
-    exp = WebExplorer(db, service=_RawSvc(), config=cfg)
-    exp.set_enabled(True)
-    res = exp.run(datetime(2026, 11, 23, 21, 0, tzinfo=timezone(timedelta(hours=8))))
-    assert res["outcome"] == "finding"
-    f = FindingsStore(db).get(res["finding_id"])
-    assert f["trust"] == "suspicious" and f["injection_removed"] >= 2
-    assert inj_title not in f["title"] and inj_snippet not in f["summary"]
-
-    # WebExplorer._select() neutralizes candidates before sending to AuxLLM
-    captured: list[list[dict]] = []
-
-    class _FakeAux:
-        def __init__(self, *a, **k):
-            pass
-        def available(self):
-            return True
-        def complete_json(self, messages):
-            captured.append(messages)
-            return {"index": 0}
-
-    import ai.aux_llm as aux_mod
-    monkeypatch.setattr(aux_mod, "AuxLLM", _FakeAux)
-    exp_sel = WebExplorer(db, service=_RawSvc(), config={**cfg, "llm_select": {"enabled": True}})
-    chosen = exp_sel._select(
-        [{"url": "https://raw.example.org/a", "domain": "raw.example.org", "title": inj_title, "snippet": inj_snippet}],
-        {"label": "音乐"},
-    )
-    assert chosen is not None and captured
-    sent_payload = captured[0][1]["content"]
-    assert inj_title not in sent_payload and inj_snippet not in sent_payload and INJECTION_MARK in sent_payload
 
 
 # ---------------------------------------------------------------------------

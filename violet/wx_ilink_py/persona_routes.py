@@ -12,7 +12,7 @@ from flask import Flask, jsonify, redirect, request
 from ai.consistency import ConsistencyGuard
 from ai.life_store import LifeStore, TransitionError
 from ai.life_scheduler import LifeControl
-from ai.persona import PersonaCore, PersonaDynamics, persona_dir
+from ai.persona import PersonaCore, persona_dir
 
 CORE_EDIT_NOTE = "核心人设只能人工编辑 persona/persona_core.json 并递增 version；系统和 Dashboard 都不能修改。"
 
@@ -38,14 +38,12 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
     @app.get("/api/persona")
     def persona_overview():
         core = PersonaCore.load(violetdb)
-        dynamics = PersonaDynamics(violetdb)
-        dynamics.active()       # expires temporary interests
         return ok({
             "core": {"version": core.version, "sha256": core.sha256, "data": core.data,
                      "file": str(persona_dir() / "persona_core.json"), "edit_policy": CORE_EDIT_NOTE},
             "core_versions": violetdb.fetch_all(
                 "SELECT id, version, sha256, loaded_at FROM persona_core_versions ORDER BY id DESC LIMIT 20"),
-            "dynamics": dynamics.list(),
+            "dynamics": [],
         })
 
     @app.route("/api/persona/core", methods=["PUT", "PATCH", "POST", "DELETE"])
@@ -56,9 +54,8 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
     @app.get("/api/persona/templates")
     def persona_templates():
         from ai import persona_templates as pt
-        from ai import test_mode
         return ok({"templates": pt.templates(), "current": pt.current(), "custom": pt.custom_preview(),
-                   "test_mode": test_mode.status(),
+                   **pt.override_status(),
                    # 2026-10-30: the second layer, and per channel
                    "relationship": pt.relationship(), "in_effect": _in_effect(pt, None),
                    "about": _about(),                # 2026-11-12: the owner's own form
@@ -178,20 +175,6 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
         moved = memory_scope.split_channels(violetdb)
         return ok({"channels": _channel_rows(pt), "moved": moved})
 
-    # -- 2026-10-30: test mode (ai/test_mode.py) -- on top of the persona, which stays as it is ------------------------
-    @app.post("/api/persona/test-mode")
-    def persona_test_mode():
-        from ai import test_mode
-        data = body()
-        if data.get("on") is True:
-            try:
-                return ok(test_mode.enable(violetdb, data.get("hours", test_mode.DEFAULT_HOURS)))
-            except ValueError as exc:
-                return bad(str(exc))
-        if data.get("on") is False:
-            return ok(test_mode.disable())
-        return bad("on 要是 true 或 false")
-
     @app.post("/api/persona/custom")
     def persona_custom():
         from ai import persona_templates as pt
@@ -216,6 +199,28 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
         except ValueError as exc:
             return bad(str(exc))
         return ok(result)
+
+    @app.post("/api/persona/sync-template")
+    def persona_sync_template():
+        from ai import persona_templates as pt
+        data = body()
+        if data.get("confirm") is not True:
+            return bad("同步模板需要确认（confirm: true）")
+        try:
+            result = pt.sync_builtin_template()
+        except ValueError as exc:
+            return bad(str(exc))
+        return ok({
+            "ok": True,
+            "backup": result["backup"],
+            "synced": result["synced"],
+            "template": result["template"],
+            "current": pt.current(),
+            "in_effect": _in_effect(pt, None),
+            "local_override": result["local_override"],
+            "shipped_version": result["shipped_version"],
+            "local_version": result["local_version"],
+        })
 
     @app.post("/api/persona/sandbox")
     def persona_sandbox():
@@ -295,6 +300,10 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
             rel_label = rel["label"]
             rel_text = pt.RELATIONSHIPS.get(rel["kind"], pt.RELATIONSHIPS["close"])[1] + call_line + stage_line
         rel_section = f"【你们的关系：{rel_label}】{rel_text}"
+        from ai import persona_policy
+        id_line = persona_policy.owner_identity_line(core)
+        if id_line:
+            rel_section = f"{rel_section}\n{id_line}"
 
         chat_agent = next((a for a in (all_agents or []) if isinstance(a, ChatAgent)), None)
         if chat_agent is None:
@@ -417,32 +426,12 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
             "usage": usage,
         })
 
-    @app.post("/api/persona/dynamics/<int:entry_id>/decide")
-    def persona_decide(entry_id: int):
-        approve = body().get("approve")
-        if not isinstance(approve, bool):
-            return bad("approve must be true or false")
-        try:
-            return ok(PersonaDynamics(violetdb).decide(entry_id, approve))
-        except ValueError as exc:
-            return bad(str(exc))
-
-    @app.get("/api/persona/dynamics/<int:entry_id>/history")
-    def persona_history(entry_id: int):
-        entry = PersonaDynamics(violetdb).get(entry_id)
-        if not entry:
-            return bad("not found", 404)
-        return ok({"entry": entry, "revisions": store.revisions("persona_dynamic", entry_id)})
-
     # -- life ----------------------------------------------------------------------------
     @app.get("/api/life")
     def life_overview():
         return ok({
-            "threads": store.threads(),
-            "plans": store.plans(),
             "events": store.events(statuses=None, limit=200),
             "flags": store.flags("open"),
-            "runs": violetdb.fetch_all("SELECT * FROM life_engine_runs ORDER BY id DESC LIMIT 30"),
             "engine": LifeControl(violetdb).status(),
             "llm_usage": violetdb.fetch_all(
                 "SELECT purpose, status, COUNT(*) AS calls, SUM(total_tokens) AS tokens FROM aux_llm_calls "
@@ -461,27 +450,6 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
         if control.mode() == "off":
             return bad("life engine is off (VIOLET_LIFE_ENGINE=0 or life_config.enabled=false)", 409)
         return ok({"mode": control.set_paused(action == "pause", "dashboard", body().get("reason"))})
-
-    @app.post("/api/life/threads/<int:thread_id>/<action>")
-    def life_thread_action(thread_id: int, action: str):
-        targets = {"pause": "paused", "resume": "active", "complete": "completed", "abandon": "abandoned",
-                   "cancel": "cancelled"}
-        if action not in targets:
-            return bad("unknown action", 404)
-        try:
-            return ok(store.set_thread_status(thread_id, targets[action], body().get("reason") or "dashboard", "dashboard"))
-        except TransitionError as exc:
-            return bad(str(exc))
-
-    @app.post("/api/life/plans/<int:plan_id>/<action>")
-    def life_plan_action(plan_id: int, action: str):
-        targets = {"pause": "paused", "resume": "planned", "cancel": "cancelled", "abandon": "abandoned"}
-        if action not in targets:      # completing needs a recorded event: not offered here
-            return bad("unknown action", 404)
-        try:
-            return ok(store.set_plan_status(plan_id, targets[action], body().get("reason") or "dashboard", "dashboard"))
-        except TransitionError as exc:
-            return bad(str(exc))
 
     @app.patch("/api/life/events/<int:event_id>")
     def life_event_correct(event_id: int):
@@ -524,6 +492,7 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
 
     # -- 2026-11-26: interactive story arcs (spoiler-safe by default; scoped per persona) ----------------------------
     def _story_payload(spoiler: bool = False) -> dict:
+        from ai import persona_policy
         from ai.settings import env_str
         from ai.story_store import StoryStore, configured_mode, effective_mode, story_pace, story_preference
         from ai.turn_decision import decision_mode
@@ -534,6 +503,8 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
             "effective_mode": effective_mode(core),
             "pace": story_pace(),
             "preference": story_preference(),
+            "boundary": persona_policy.story_boundary(),
+            "ending": persona_policy.story_ending(),
             "decision_mode": decision_mode(),
             "decision_model": env_str("VIOLET_DECISION_MODEL", "").strip(),
             "persona_ceiling": core.story_ceiling,
@@ -559,6 +530,10 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
             updates["VIOLET_STORY_PACE"] = str(data.get("pace") or "")
         if "preference" in data:
             updates["VIOLET_STORY_PREFERENCE"] = str(data.get("preference") or "")
+        if "boundary" in data:
+            updates["VIOLET_STORY_BOUNDARY"] = str(data.get("boundary") or "")
+        if "ending" in data:
+            updates["VIOLET_STORY_ENDING"] = str(data.get("ending") or "")
         if "decision_mode" in data:
             updates["VIOLET_DECISION_MODE"] = str(data.get("decision_mode") or "")
         if "decision_model" in data:

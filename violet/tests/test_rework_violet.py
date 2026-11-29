@@ -92,18 +92,11 @@ def test_the_memory_step_does_not_set_the_reminder_a_second_time(make_world):
     assert len(w.db.fetch_all("SELECT id FROM commitments")) == 1
 
 
-def test_her_own_messages_and_test_mode_get_no_reminder_tools(monkeypatch, violetdb):
-    from ai import test_mode
+def test_her_own_messages_get_no_reminder_tools(monkeypatch, violetdb):
     from ai.agents import ChatAgent
     llm = install_fake_llm(monkeypatch, FakeLLM(default_responders("嗯")))
     ChatAgent().run("[proactive event]", call_context={"is_proactive": True, "proactive_result": {"action_type": "chat"}})
     assert not {"set_reminder", "cancel_reminder", "query_memory"} & set(_names(llm.calls[-1]))
-    test_mode.enable(violetdb, 1)
-    try:
-        ChatAgent().run("十分钟后叫我")
-        assert not {"set_reminder", "cancel_reminder"} & set(_names(llm.calls[-1]))
-    finally:
-        test_mode.disable()
 
 
 # ------------------------------------------------------------------------------------------------ tool results stay
@@ -142,7 +135,7 @@ def test_a_rewrite_sees_the_draft_and_gets_no_tools(make_world, monkeypatch, fre
         if last["role"] == "user" and "里面有和已记录的事实对不上的说法" in last["content"]:
             return "今天多云\n想去海边走走"
         if any(m["role"] == "tool" for m in kw["messages"]):
-            return "今天多云\n我上周末去海边玩了一整天"
+            return "今天多云\n照片发给你了"
         calls["weather"] += 1
         return completion(tool_calls=[{"name": "campus__get_weather", "arguments": {"city": "杭州"}}])
     w.llm.responders["fake-chat"] = chat
@@ -150,7 +143,7 @@ def test_a_rewrite_sees_the_draft_and_gets_no_tools(make_world, monkeypatch, fre
     assert w.client.sent_texts[-2:] == ["今天多云", "想去海边走走"]
     rewrite = w.llm.calls_for("fake-chat")[-1]
     assert rewrite.get("tools") is None and calls["weather"] == 1                # the lookup ran once
-    assert rewrite["messages"][-2] == {"role": "assistant", "content": "今天多云\n我上周末去海边玩了一整天"}
+    assert rewrite["messages"][-2] == {"role": "assistant", "content": "今天多云\n照片发给你了"}
     assert "这一轮工具查到的" in rewrite["messages"][-1]["content"]
     assert [m["role"] for m in rewrite["messages"]].count("system") == 1
 
@@ -226,25 +219,6 @@ def test_a_plain_text_group_answer_is_sent_as_text():
     assert llm._plain_text_decision("") is None and llm._plain_text_decision("长" * 601) is None
 
 
-def test_the_group_format_says_voice_is_not_sent_as_text_too():
-    from ai.social import prompts
-    assert "会先作为文字发出" not in prompts.OUTPUT_FORMAT
-    assert "只发语音，不会再发一遍文字" in prompts.OUTPUT_FORMAT
-
-
-def test_lyrics_in_a_voice_message_are_not_checked_as_her_own_life(violetdb, monkeypatch):
-    from ai.chat import guard_reply
-    monkeypatch.setenv("VIOLET_CONSISTENCY_GUARD", "enforce")
-    sung = "<voice>我上周末去海边玩了一整天\n我妈妈给我做了一桌菜</voice>"
-    asked = []
-    text, found = guard_reply("行 给你唱一段\n" + sung, regenerate=lambda note: asked.append(note) or "x")
-    assert (text, found, asked) == ("行 给你唱一段\n" + sung, [], [])
-    assert guard_reply(sung, regenerate=lambda note: "x") == (sung, [])
-    # her written lines are checked as before
-    text, found = guard_reply("我上周末去海边玩了一整天\n" + sung, regenerate=None)
-    assert found and "上周末去海边" not in text.split("<voice>")[0]
-
-
 # ------------------------------------------------------------------------------------------------ her mood is hers
 
 def test_the_owners_words_move_her_mood_only_when_she_says_so(make_world):
@@ -263,28 +237,8 @@ def test_the_owners_words_move_her_mood_only_when_she_says_so(make_world):
     assert "被他认真凶了" in mood.note(w.db)
 
 
-def test_a_wrong_feeling_is_refused_and_groups_still_use_the_words(violetdb):
+def test_a_wrong_feeling_is_refused(violetdb):
     from ai import mood, owner_tools
     assert json.loads(owner_tools.note_feeling(violetdb, {}, {"change": "angry", "reason": "x"}))["ok"] is False
     assert mood.current(violetdb)["value"] == 0
-    assert mood.feel(violetdb, "你闭嘴吧 垃圾", "路人", weight=0.5) < 0             # someone in a group
 
-
-# ------------------------------------------------------------------------------------------------ a guess deletes nothing
-
-def test_a_sentence_she_rewrote_is_not_cut_for_a_keyword_guess(make_world):
-    """The first draft claims something with no record; the rewrite words it differently and the rules still guess
-    "no record": it is sent whole. A line left exactly as it was is cut, as before."""
-    w = make_world()
-
-    def chat(kw):
-        last = kw["messages"][-1]
-        if last["role"] == "user" and "里面有和已记录的事实对不上的说法" in last["content"]:
-            return "我上个月去山里住了两天\n你呢"
-        return "我昨天去了海边\n你呢"
-    w.llm.responders["fake-chat"] = chat
-    say(w, "最近有出去玩吗")
-    assert w.client.sent_texts[-2:] == ["我上个月去山里住了两天", "你呢"]
-    w.llm.responders["fake-chat"] = lambda kw: "我昨天去了海边\n你呢"              # ignores the correction
-    say(w, "真的吗")
-    assert w.client.sent_texts[-1] == "你呢" and "我昨天去了海边" not in w.client.sent_texts[-2:]

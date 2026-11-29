@@ -10,7 +10,6 @@ setup_logging()
 from wx_ilink_py import ILinkClient, create_app
 from ai.chat import violetdb, run_pipeline
 from ai.agents import ChatAgent, MemoryAgent
-from ai.debug_visualizer import reload_debug_mode
 from ai.life_scheduler import LifeScheduler
 from ai.proactive_scheduler import ProactiveScheduler
 from ai.vision import describe_image
@@ -112,7 +111,6 @@ app = create_app(
     violetdb=violetdb,
     proactive_scheduler=proactive_scheduler,
     all_agents=_ALL_AGENTS,
-    reload_debug_mode=reload_debug_mode,
     extra_reload_hooks=[reload_debounce_config, reload_runtime_switches],
     runtime=runtime,
 )

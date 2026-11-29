@@ -141,9 +141,3 @@ def test_memory_can_be_forbidden_and_deleted(api, violetdb):
     assert report["deleted_memory"] == memory_id and violetdb.get_event_memory(memory_id) is None
     assert "闹了点矛盾" not in violetdb.get_recent_messages(5)[0]["content"]
 
-
-def test_onboarding_questions_can_be_reset(api, profile, violetdb):
-    from ai.onboarding import OnboardingPlanner
-    OnboardingPlanner(violetdb, profile.facts).decline("address_name")
-    assert api.post("/api/profile/questions/reset", headers=AUTH).get_json()["reset"] >= 1
-    assert profile.facts.declined_keys() == set()

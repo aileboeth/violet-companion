@@ -205,7 +205,7 @@ def test_the_whole_system_starts_without_network(monkeypatch, tmp_path, violetdb
     c = main.app.test_client()
     auth = {"Authorization": f"Bearer {os.environ['VIOLET_ADMIN_TOKEN']}"}
     status = c.get("/api/web/status", headers=auth).get_json()
-    assert status["web_enabled"] is True and status["explorer"]["mode"] == "off"
+    assert status["web_enabled"] is True and "explorer" not in status
     from ai.chat import get_mcp_servers
     from ai.mcp import MCPToolBridge
     servers = [s for s in get_mcp_servers() if s["name"] == "violet-web"]

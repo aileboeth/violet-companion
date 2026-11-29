@@ -50,9 +50,5 @@ def test_a_saved_self_reads_as_what_it_did(data):
 
 
 def test_the_page_offers_three_plain_choices():
-    js = (WEB / "static" / "control_mcp.js").read_text(encoding="utf-8")
-    assert "直接用（只是查看）" in js and "先问你（会改动东西）" in js and "不给她用" in js
-    assert "写入：" not in js and "高风险：" not in js
-    assert 's.name === "android-phone" && t.permission === "read" && !t.admin_level' in js   # no choice for the phone
-    control = (WEB / "static" / "control.js").read_text(encoding="utf-8")
-    assert "a.choices.includes(v)" in control
+    js = (WEB.parent / "web" / "static" / "app" / "views" / "models.js").read_text(encoding="utf-8")
+    assert "/api/control/tools" in js

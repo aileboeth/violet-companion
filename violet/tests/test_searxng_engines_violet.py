@@ -168,6 +168,5 @@ def test_page_sends_only_listed_engines(admin, env_guard, monkeypatch):
 
 def test_confirm_dialog_asks_for_a_reason_only_where_it_is_recorded():
     from pathlib import Path
-    js = (Path(__file__).resolve().parent.parent / "wx_ilink_py" / "static" / "control.js").read_text(encoding="utf-8")
-    assert '$("#confirm-reason").hidden = !opts.reason;' in js
-    assert js.count("{ reason: true }") == 1                                        # deleting a memory
+    js = (Path(__file__).resolve().parent.parent / "web" / "static" / "app" / "views" / "memory.js").read_text(encoding="utf-8")
+    assert "/delete" in js and "reason:" in js

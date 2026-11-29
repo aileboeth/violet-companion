@@ -41,26 +41,28 @@ def _error_type(text: str | None) -> str | None:
     return head[:60] if re.match(r"^[A-Za-z_][\w.]*$", head) else "error"
 
 
-STYLESHEET_LINK = '<link rel="stylesheet" href="/static/control.css">'
+STYLESHEET_LINKS = (
+    ('<link rel="stylesheet" href="/static/app/app.css">', "app/app.css"),
+    ('<link rel="stylesheet" href="/static/control.css">', "control.css"),
+)
 
 
 def _inline_stylesheet(html: str, static_folder: str | None) -> str:
-    """Violet stage 3: the stylesheet goes into the page itself, like the login page's.
-
-    On the user's computer every script loaded but the one /static/control.css request failed in the browser
-    (no status, "provisional headers"; served fine from the server itself) -- the page was plain text. With the
-    styles in the page there is no separate request left to lose. The link stays when the file cannot be read.
-    """
-    if not static_folder or STYLESHEET_LINK not in html:
+    """Inline the primary stylesheet into control.html so flaky proxies never drop the CSS."""
+    if not static_folder:
         return html
-    try:
-        with open(f"{static_folder}/control.css", encoding="utf-8") as fh:
-            css = fh.read()
-    except OSError:
-        return html
-    if "</style" in css.lower():
-        return html
-    return html.replace(STYLESHEET_LINK, "<style>\n" + css + "\n</style>", 1)
+    for tag, rel_path in STYLESHEET_LINKS:
+        if tag not in html:
+            continue
+        try:
+            with open(f"{static_folder}/{rel_path}", encoding="utf-8") as fh:
+                css = fh.read()
+        except OSError:
+            continue
+        if "</style" in css.lower():
+            continue
+        html = html.replace(tag, "<style>\n" + css + "\n</style>", 1)
+    return html
 
 
 def register_control_routes(app: Flask, violetdb, client=None, proactive_scheduler=None, all_agents=None, runtime=None,
@@ -227,6 +229,11 @@ def register_control_routes(app: Flask, violetdb, client=None, proactive_schedul
                 }
         except Exception:
             pass
+        try:
+            from ai import usage as _usage
+            series_14d = _usage.daily_series(violetdb, days=14)
+        except Exception:
+            series_14d = []
         return ok({"agents": agents, "service": health, "wechat": wechat, "proactive": proactive, "life": life,
                    "persona": persona_info, "mood": mood_info,
                    "channels": channels,
@@ -234,6 +241,7 @@ def register_control_routes(app: Flask, violetdb, client=None, proactive_schedul
                    "aux_calls_24h": aux, "messages": violetdb.get_message_stats(), "errors": errors[:12],
                    "settings_revision": store().revision(),
                    "usage": _usage_summary(),
+                   "series_14d": series_14d,
                    "notes": {"model_calls": ""}})
 
     def _proactive_status_summary() -> dict[str, Any]:
@@ -612,33 +620,28 @@ def register_control_routes(app: Flask, violetdb, client=None, proactive_schedul
         return Response(body, mimetype="application/json", headers={
             "Content-Disposition": f'attachment; filename="violet-chat-{day_from}-{day_to}.json"'})
 
-    # ------------------------------------------------------------------ 2026-11-02: import from Project Eve
-    # (ai/eve_import.py) upload -> preview (counts only) -> commit with the channel the chat goes to
-    def _eve_preview(token: str):
-        from ai import eve_import
-        data = eve_import.preview(token, violetdb)
+    # ------------------------------------------------------------------ Standard-format chat history import
+    # (ai/chat_import.py) template -> upload -> preview (counts only) -> commit into target channel scope
+    def _chat_import_preview(token: str):
+        from ai import chat_import
+        data = chat_import.preview(token, violetdb)
         from ai import persona_templates as pt
         main_template = pt.current().get("template")
         out = []
         for k, v in _import_channels().items():
             own = pt.channel_map().get(k) or {}
             out.append({"id": k, **v, "persona": pt.in_effect(k)["persona"],
-                        # 0.7.51: what the channel uses now, so the page preselects it / offers another
                         "template": own.get("template") or main_template,
                         "kind": pt.relationship(k)["kind"]})
         data["channels"] = out
-        # 0.7.52 (user: 导入记忆的时候全部人设都可以选，只给个 Eve 的选项是何意味): every persona and relationship
         personas = [{"key": t["key"], "title": t["title"]} for t in pt.templates()]
-        if (pt.control_dir() / pt.CUSTOM_COPY).is_file():        # what set_channel accepts as "custom"
+        if (pt.control_dir() / pt.CUSTOM_COPY).is_file():
             personas.append({"key": "custom", "title": "自定义人设"})
         data["personas"] = personas
         data["relationships"] = [{"key": k, "label": v[0]} for k, v in pt.RELATIONSHIPS.items()]
         return data
 
-    # 0.7.52 (user: 只可以导入到微信，不能导入到其他渠道): the channel kinds of the 渠道 page, under the id that page gives
-    # the first one of each (control_channels.js PLATFORMS key) -- a chat imported before the channel is added is that
-    # channel's chat once it is
-    IMPORT_KINDS = (("wechat", "wechat_ilink", "微信"), ("napcat", "napcat", "QQ"), ("qq", "qqbot", "QQ（机器人）"),
+    IMPORT_KINDS = (("napcat", "napcat", "QQ"), ("wechat", "wechat_ilink", "微信"), ("qq", "qqbot", "QQ（机器人）"),
                     ("telegram", "telegram", "Telegram"))
 
     def _import_channels() -> dict[str, dict[str, Any]]:
@@ -650,11 +653,6 @@ def register_control_routes(app: Flask, violetdb, client=None, proactive_schedul
         return out
 
     def _persona_first(channel: str, template: str | None, kind: str | None) -> None:
-        """0.7.51 (user screenshot: 导入到 微信（人设：Violet（默认））): an import into a channel on another persona put the
-        chat and memories into THAT persona's memory; choosing a persona afterwards moved the chat along but not the
-        memories without a source message (all core memories, many events) -- "记忆没迁移到位". The persona (and
-        relationship) chosen on the import page is set on the channel BEFORE the import. 0.7.52: any persona, any
-        relationship; "" keeps what the channel has."""
         from ai import memory_scope
         from ai import persona_templates as pt
         entry = pt.channel_map().get(channel) or {}
@@ -662,55 +660,66 @@ def register_control_routes(app: Flask, violetdb, client=None, proactive_schedul
         pt.set_channel(channel, template or entry.get("template") or None, kind or own.get("kind"), own.get("call"))
         memory_scope.split_channels(violetdb)
 
-    @app.post("/api/control/eve-import/upload")
-    def control_eve_upload():
-        from ai import eve_import
+    @app.get("/api/control/chat-import/template")
+    def control_chat_import_template():
+        from ai import chat_import
+        body = json.dumps(chat_import.sample_template(), ensure_ascii=False, indent=2)
+        if request.args.get("download") == "1":
+            return Response(body, mimetype="application/json", headers={
+                "Content-Disposition": 'attachment; filename="violet-chat-import-template.json"'})
+        return ok({"format": chat_import.FORMAT_ID, "version": chat_import.FORMAT_VERSION,
+                   "template": chat_import.sample_template()})
+
+    @app.post("/api/control/chat-import/upload")
+    def control_chat_import_upload():
+        from ai import chat_import
         from urllib.parse import unquote
         name = unquote(request.headers.get("X-Filename") or "")[:200]
         try:
-            token = eve_import.stage(request.stream, name)
-            return ok(_eve_preview(token))
-        except eve_import.ImportError_ as exc:
+            token = chat_import.stage(request.stream, name)
+            return ok(_chat_import_preview(token))
+        except chat_import.ChatImportError as exc:
             return bad(str(exc))
 
-    @app.get("/api/control/eve-import/<token>")
-    def control_eve_preview(token: str):
-        from ai import eve_import
+    @app.get("/api/control/chat-import/<token>")
+    def control_chat_import_preview(token: str):
+        from ai import chat_import
         try:
-            return ok(_eve_preview(token))
-        except eve_import.ImportError_ as exc:
+            return ok(_chat_import_preview(token))
+        except chat_import.ChatImportError as exc:
             return bad(str(exc), 404)
 
-    @app.post("/api/control/eve-import/<token>/commit")
-    def control_eve_commit(token: str):
-        from ai import eve_import
+    @app.post("/api/control/chat-import/<token>/commit")
+    def control_chat_import_commit(token: str):
+        from ai import chat_import
         body = request.get_json(silent=True) or {}
         if body.get("confirm") is not True:
             return bad("需要确认（confirm: true）")
         channel = str(body.get("channel") or "").strip()[:64] or None
         if channel is not None and channel not in _import_channels():
             return bad("没有这个聊天渠道")
-        settings = [str(k) for k in (body.get("settings") or []) if isinstance(k, str)][:100]
         template = str(body.get("persona") or "").strip()[:64]
         kind = str(body.get("kind") or "").strip()[:32]
         try:
             if channel and (template or kind):
-                eve_import.check_token(token)                   # nothing changes for an upload that is gone
+                chat_import.check_token(token)
                 _persona_first(channel, template or None, kind or None)
-            result = eve_import.commit(token, violetdb, channel=channel, messages=bool(body.get("messages")),
-                                       memories=bool(body.get("memories")), settings=settings, actor=actor(),
-                                       apply=apply_now)
-            if channel:                                         # also right for a channel not added yet
+            result = chat_import.commit(
+                token,
+                violetdb,
+                channel=channel,
+                messages=bool(body.get("messages", True)),
+                memories=bool(body.get("memories", True)),
+            )
+            if channel:
                 from ai import memory_scope
                 from ai import persona_templates as pt
                 result["persona"] = pt.in_effect(channel)["persona"]
-                result["scope"] = memory_scope.for_channel(channel)   # 0.7.53: the page switches to it
+                result["scope"] = memory_scope.for_channel(channel)
             return ok(result)
-        except eve_import.ImportError_ as exc:
+        except chat_import.ChatImportError as exc:
             return bad(str(exc))
-        except ValidationError as exc:
-            return bad("设置没有导入：" + str(exc), problems=exc.problems)
-        except ValueError as exc:                               # the persona step (persona_templates.set_channel)
+        except ValueError as exc:
             return bad("人设没有改好：" + str(exc))
 
     # ------------------------------------------------------------------ 2026-11-02: reminders (commitments)
@@ -766,8 +775,7 @@ def register_control_routes(app: Flask, violetdb, client=None, proactive_schedul
             if kind == "event":                  # phase 9.1: where it came from (来源未知 when nothing is recorded)
                 r["source"] = memory_source(violetdb, violetdb._decode_event_memory_row(dict(r)))
             r["confirmed_by_user"] = violetdb.confirmed_by_user(table, r["id"])
-            from ai.memory_consistency import pending_conflicts    # phase 9.1.2: a corrected value still in this text
-            r["pending_conflicts"] = [{"old": o, "new": n} for o, n in pending_conflicts(violetdb, table, r["id"], r["content"])]
+            r["pending_conflicts"] = []
         statuses = violetdb.fetch_all("SELECT status, COUNT(*) AS n FROM event_memories GROUP BY status") if kind == "event" else []
         return ok({"memories": rows, "total": total, "statuses": statuses})
 
@@ -1257,3 +1265,23 @@ def register_control_routes(app: Flask, violetdb, client=None, proactive_schedul
             out["cut"] = context_cut.cut(violetdb, "all")
         logger.warning("dashboard reset by %s: memory=%s config=%s cut=%s history=%s", actor(), memory, config, cut, history)
         return ok(out)
+
+    # ------------------------------------------------------------------ legacy DB maintenance
+    @app.get("/api/control/maintenance/legacy-tables")
+    def control_legacy_tables():
+        from db.maintenance import legacy_table_stats
+        return ok(legacy_table_stats(violetdb))
+
+    @app.post("/api/control/maintenance/cleanup-legacy")
+    def control_cleanup_legacy():
+        body = request.get_json(silent=True) or {}
+        if body.get("confirm") is not True:
+            return bad("清理旧表需要明确确认（confirm: true）")
+        from db.maintenance import cleanup_legacy_tables
+        try:
+            result = cleanup_legacy_tables(violetdb)
+        except Exception as exc:
+            logger.exception("legacy table cleanup failed")
+            return bad(f"旧表清理失败（{exc.__class__.__name__}），原库未改动", 500)
+        logger.warning("legacy table cleanup by %s: %s", actor(), result.get("dropped"))
+        return ok(result)

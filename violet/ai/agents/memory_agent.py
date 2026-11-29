@@ -26,11 +26,9 @@ from ai.memory_model import (
     condition_clause, invented_part_clock, normalize_relative_dates, parse_time,
     recall_search_text, resolve_event_time, sounds_conditional,
 )
-from ai.onboarding import OnboardingPlanner
 from ai.profile_store import Profile, evidence_in_message
 from ai.tool_schemas import (
     CORRECT_PROFILE_FACT_SCHEMA,
-    DECLINE_PROFILE_QUESTION_SCHEMA,
     MEMORY_DONE_SCHEMA,
     REMEMBER_PROFILE_FACT_SCHEMA,
     RETRACT_PROFILE_FACT_SCHEMA,
@@ -54,38 +52,12 @@ from .base_agent import BaseAgent
 # The raw input of the current run (inline mode has no call_context).
 _CURRENT_INPUT: contextvars.ContextVar[str] = contextvars.ContextVar("violet_memory_input", default="")
 
-MEMORY_RULES = """【记忆系统规则（代码强制执行，优先于前文中与之冲突的示例）】
-1. 记忆分类 kind：
-   - fact：用户长期稳定的事实（身份、住处、宠物、长期习惯）。
-   - event：具体发生/将要发生的事情，必须给出 progress：planned（还没发生）/ongoing（进行中）/done（用户明确说结束了）/cancelled（用户明确说取消）/unknown（无法判断）。
-   - background：普通聊天背景，价值低，很快过期。
-   - 用户此刻 / 今天的状态（在哪、在做什么、方不方便、请假或不去某节课）不属于这三类，不用 save_memory：用 set_situation（见用户档案规则 3）。
-2. 记忆内容只写用户原话里的事实，不要写“适合鼓励/需要关心/记得追问”之类的行动建议，也不要把 Violet 回复里随口发挥或添油加醋的细节写进或覆盖已有记忆。事件不会自动变成待跟进任务。
-3. 时间一律写成绝对时间：用 event_time（ISO），或 event_date（today/tomorrow/YYYY-MM-DD）+ event_clock（HH:MM）。内容里禁止出现“今天/明天/后天/昨晚/今晚/明早”等相对时间词，一律直接写具体日期（如 2026-11-28 周六）。
-4. 用户提到已有事件的新进展或结果（例如“服务器修好了”“答辩结束了”“面试取消了”“考试改到下周了”）：
-   - 先判断它是不是“未结束的事件”列表里的某一件。列表里的 id 可以直接用于 update_event_progress，不需要先 query_memory；
-   - 列表里没有，再用 query_memory 查找；query_memory 返回空，不代表列表里的事件不存在；
-   - 确定是哪一件时，用 update_event_progress(memory_id, progress, summary) 更新，不要新建一条；
-   - 用户的话不足以确定是哪一件、或不足以说明结果时，不要强行修改原事件。
-   save_memory 若返回 needs_decision，说明存在可能是同一件事的记忆：同一件事就用 update_event_progress 或 related_to=<id>，
-   确认是另一件事才传 new_event=true。new_event=true 只对本轮 needs_decision 已经列出的候选有效，提前传入会先返回候选；
-   不要为了少调用一次而跳过这个判断。
-   注意：related_to=<id> 会用本次 summary 整体替换那条已有记忆的内容（不是建关联），所以 summary 必须合并保留原事件主题与时间；
-   独立的长期事实（例如用户补充的个人背景、学科基础）不要用 related_to 覆盖计划中的事件，应另存为 kind=fact（new_event=true）或用 remember_profile_fact。
-5. 时间过去不代表事情结束。只有用户明确说了结果，才能把 progress 设为 done/cancelled。
-6. 用户纠正你记错的内容：用 correct_memory（或 update_core_memory）；用户说某条记忆根本不对：用 retract_memory。
-7. 提醒不归你管：对方要她提醒 / 叫他 / 到时候问他，是她回复时自己用 set_reminder 设的（设没设看“待执行的提醒”）；
-   你不创建、也不取消提醒。那件事本身该记的，照普通事件或计划记。
-8. 用户再次提到同一事实且没有新信息：reinforce_memory；不要因为话题被提起就提高重要性，除非用户给出新的重要信息。
-9. 返回 confirmed_by_user 的记忆是用户确认过的（管理后台纠正过或用户亲口纠正过）：内容只能凭用户本轮原话修改，
-   在 evidence 里逐字引用那句话；只是有了新进展，用 update_event_progress 只改进展。模糊的一句话不足以改它。
-10. 想象、假设、角色扮演、梦、玩笑设定里的情节不是真实发生的事：不要保存成已发生的事件；确实值得记住时写明
-   “（想象/角色扮演）”并用 kind=background。想做的事、计划和约定用 progress=planned，不要写成已经做过。
-11. 将来的事分三种，save_memory 用 intent 写明：说定了的计划 intent=plan（progress=planned）；带条件的打算
-   （“要是周三下午没课，我就去西湖”）intent=conditional，condition 写条件（“周三下午没课”），progress 由系统记为 unknown；
-   随口的想法（“好想去西湖玩”）intent=wish。条件只有用户本轮亲口说满足了 / 定下来了，才用 update_event_progress
-   改成 planned，evidence 逐字引用那句话；用户说条件不成立、去不了，就改成 cancelled。Violet 的回复、工具查到的结果、
-   Violet 这一轮没接上（兜底消息），都不能当作条件已经满足。只说“下午 / 晚上”时只写 event_date，不要编具体钟点。"""
+MEMORY_RULES = """【记忆规则】
+1. 仅按用户原话记事实，不添油加醋、不写行动建议，不把角色回复里脑补的细节、角色虚拟日常/故事线或网页资料记成用户记忆。
+2. 分类：长期稳定事实用 remember_profile_fact（或 kind=fact）；具体事件/计划用 save_memory(kind=event, progress=planned|ongoing|done|cancelled|unknown, intent=plan|conditional|wish)；此刻/今天临时状态用 set_situation（勿重复存 save_memory）。
+3. 绝对时间：一律写具体日期（如 2026-11-28），禁止出现“今天/明天/后天/昨晚”等相对词；只说“下午/晚上”时不编钟点。
+4. 更新进展：命中未结束事件直接用 update_event_progress(memory_id, progress, summary)；save_memory 返回 needs_decision 时显式选 related_to=<id>（注意会整体替换旧内容）或 new_event=true；纠正用 correct_memory，删除用 retract_memory。
+5. 提醒由 Chat 负责（set_reminder），你不创建、也不取消提醒；高敏隐私（手机号/身份证/密码/门牌/银行卡）不存。"""
 
 
 # Phase 7 B.2 (M4a): a background job may end right after its writes -- only when the model said it is
@@ -105,7 +77,6 @@ FINAL_WRITE_ACTIONS: dict[str, frozenset[str]] = {
     "retract_profile_fact": frozenset({"retracted"}),
     "set_situation": frozenset({"created", "already_set"}),
     "set_interaction_preference": frozenset({"set", "already_known"}),
-    "decline_profile_question": frozenset({"declined"}),
     "upsert_core_memory": frozenset({"created", "updated"}),
     "update_core_memory": frozenset({"updated"}),
     "reinforce_core_memory": frozenset({"reinforced"}),
@@ -129,21 +100,11 @@ def write_step_succeeded(name: str, result_text: str) -> bool:
     return payload.get("action") in allowed
 
 
-PROFILE_RULES = """【用户档案规则（代码强制执行）】
-1. 用户亲口说出的关于自己的稳定信息（称呼、上学/工作、学校/专业/年级、平时住处、生活规律、兴趣、边界）用 remember_profile_fact 保存；
-   evidence 必须逐字引用用户原话。没有原话依据的推测只会成为“未确认候选”，不会被当作事实。
-2. 用户纠正之前的信息用 correct_profile_fact，fact_id 填【已有的用户档案】里那一条的 id；返回 ambiguous 时从候选里选定
-   fact_id 再调用，不能确定就不要纠正。说某条信息不对或已经不成立用 retract_profile_fact。
-3. 只在此刻成立的状态（今天回家了、正在上课、在开会、准备睡了）用 set_situation，不要写进档案。常住地不等于此刻的位置。
-   一句话里说了几种此刻状态时分别记：在哪用 location；请假、不去某节课、接下来有空没空用 availability（例如“下午实验课请假了，没去”，有效期填 afternoon）。
-   until 按实际时长填：吃饭、洗澡、通勤等短时活动不要填 today（省略 until 用默认 3 小时，或填 1h/2h）；上午/中午/下午/晚上填 morning/noon/afternoon/evening（或 tonight）；只有“今天一整天”“请假一天”这类全天状态才填 today。
-   这只是这一次的安排：不要写进档案、长期记忆（不要再 save_memory 存一份），也不会改动课表。
-4. 交流方式的明确要求（回复短一点、别老追问、不想要建议、别主动找我、别再提某件事、认真要求保持距离/别撒娇或愿意恢复亲近）用 set_interaction_preference（玩笑、反问或吐槽台词不要记成 closeness=distance；一时生气说的气话如“别跟我说话了”“烦死了”不要记成长期的 proactive_chat=no，只有平静明确的长期要求才记）。
-5. 用户表示不想回答某个了解类问题时，调用 decline_profile_question，之后不再问。
-6. 健康、财务、宗教、政治、联系方式、证件号、精确住址等敏感信息不要保存（系统也会拒绝）。
-7. Violet 回复里提到的 Violet 自己的生活（看书、听歌、记笔记等）是她的虚拟生活，不是用户的经历，不要保存成用户记忆或档案（系统也会拒绝）。
-8. 网上查到的新闻、文章内容是外部资料，不是用户的经历，不要保存成用户记忆（系统也会拒绝）。
-9. 角色正在进行的虚拟故事线（她自己虚构的剧情风波、虚构配角/地点/物件，以及用户顺着角色故事线给出的安慰、陪伴承诺或剧情地点约定）由故事场记单独记录，绝不要写入用户的 event_memories 或 user_situations；但用户自己亲口说的真实家人/亲戚、真实行程、工作学业或朋友（哪怕故事线里也涉及家人/亲戚元素）必须照常保存，绝不要误判成故事线忽略。"""
+PROFILE_RULES = """【用户档案与偏好规则】
+1. 稳定信息（称呼/学校/专业/常住地/兴趣/边界）用 remember_profile_fact，evidence 逐字引用用户原话；纠正用 correct_profile_fact(fact_id)，撤回用 retract_profile_fact。
+2. 此刻状态（位置/在做什么/请假/短期身体不适）用 set_situation，until 按实际时长填（短时 1h-3h，时段 morning/noon/afternoon/evening，全天 today）。
+3. 长期明确的交流要求（回复长度/少追问/proactive_chat/保持距离/回避话题）用 set_interaction_preference；玩笑或一时气话（如“别跟我说话了”“烦死了”）不记。
+4. 角色虚拟故事线的剧情不写入 user_profile_facts / user_situations / event_memories，但用户提及的真实家人/亲戚与真实行程照常保存。"""
 
 
 def her_name() -> str:
@@ -261,7 +222,6 @@ class MemoryAgent(BaseAgent):
         super().__init__()
         self.tracker = TopicTracker(violetdb)
         self.profile = Profile(violetdb)
-        self.onboarding = OnboardingPlanner(violetdb, self.profile.facts)
 
     def register_tools(self) -> None:
         """注册记忆相关工具。"""
@@ -277,7 +237,6 @@ class MemoryAgent(BaseAgent):
         self.register_tool(schema=RETRACT_PROFILE_FACT_SCHEMA, handler=self._tool_retract_profile_fact)
         self.register_tool(schema=SET_SITUATION_SCHEMA, handler=self._tool_set_situation)
         self.register_tool(schema=SET_INTERACTION_PREFERENCE_SCHEMA, handler=self._tool_set_interaction_preference)
-        self.register_tool(schema=DECLINE_PROFILE_QUESTION_SCHEMA, handler=self._tool_decline_profile_question)
         self.register_tool(schema=UPSERT_CORE_MEMORY_SCHEMA, handler=self._tool_upsert_core_memory)
         self.register_tool(schema=UPDATE_CORE_MEMORY_SCHEMA, handler=self._tool_update_core_memory)
         self.register_tool(schema=REINFORCE_CORE_MEMORY_SCHEMA, handler=self._tool_reinforce_core_memory)
@@ -704,15 +663,6 @@ class MemoryAgent(BaseAgent):
             return _dumps({"ok": False, "error": str(exc)})
         self.tracker.record_user_topic(memory_id=memory_id)
         payload = {"ok": True, "action": "corrected", "memory_id": memory_id, "content": memory["content"]}
-        if before and before.get("kind") == "fact":
-            # phase 9.1.2 (D-P911-R1): the same fact stored as a profile fact / another memory follows the correction
-            from ai.memory_consistency import propagate_correction
-            report = propagate_correction(violetdb, before["content"], memory["content"], source=source,
-                                          origin=f"记忆 {memory_id}", turn_id=self._turn_id(), exclude_memory_id=memory_id,
-                                          profile=self.profile.facts, evidence=args.get("evidence"),
-                                          user_message=self._user_text())
-            payload.update(also_corrected_memory_ids=[u["id"] for u in report["updated"]],
-                           conflicts_recorded=report["conflicts"], profile_corrections=report["profile"])
         return _dumps(payload)
 
     def _tool_retract_memory(self, args: dict) -> str:
@@ -826,12 +776,6 @@ class MemoryAgent(BaseAgent):
             args.get("key", ""), args.get("value", ""), evidence=args.get("evidence"), user_message=self._user_text(),
             turn_id=self._turn_id(),
         ))
-
-    def _tool_decline_profile_question(self, args: dict) -> str:
-        if not evidence_in_message(args.get("evidence"), self._user_text()):
-            return _dumps({"ok": False, "action": "rejected", "reason": "evidence_not_in_user_message"})
-        self.onboarding.decline(args.get("key", ""))
-        return _dumps({"ok": True, "action": "declined", "key": args.get("key")})
 
     def _tool_upsert_core_memory(self, args: dict) -> str:
         key = args.get("memory_key", "general")

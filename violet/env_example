@@ -172,7 +172,7 @@ VIOLET_SOCIAL_PICTURES_PER_DECISION=2
 # ── 用户理解与情境（第三阶段）──────────────────────────────────────────────────
 # IANA 时区；在 Windows 上需要 tzdata 包，无法加载时退回固定 UTC+08:00。
 VIOLET_TIMEZONE=Asia/Shanghai
-# 敏感个人信息（健康、财务、证件号、联系方式、精确住址等）默认不自动保存。
+# 敏感个人信息仅限制真实高敏隐私（手机号、身份证、银行卡、精确住址与密码等），默认不自动保存；日常身体与情绪关照允许记录。
 VIOLET_PROFILE_STORE_SENSITIVE=0
 # 上下文预算：参考资料总字数、档案事实条数、近期对话条数与字数。
 VIOLET_CONTEXT_MAX_CHARS=4000
@@ -202,6 +202,10 @@ VIOLET_LIFE_ENGINE=1
 VIOLET_PERSONA_CONTEXT=1
 # 回复一致性检查：enforce（重写一次，仍冲突则删去冲突的句子）| flag（只记录）| off。
 VIOLET_PERSONA_REPLY_GUARD=enforce
+# 私聊身份沉浸度：immersive（完全沉浸，默认）| in_character（柔和回避）| transparent（透明声明）
+VIOLET_IDENTITY_POLICY=immersive
+# 群聊与陌生人身份策略：follow（跟随主策略，默认）| transparent（群聊与陌生人透明声明）
+VIOLET_SOCIAL_IDENTITY_POLICY=follow
 
 # ── 生活调度、LLM 提案与语义校验（第五阶段 A）──────────────────────────────────
 # 生活引擎独立线程的检查间隔（秒）；暂停/恢复在 Dashboard「人设与生活」页，不影响聊天和主动消息。
@@ -210,10 +214,14 @@ VIOLET_LIFE_CHECK_INTERVAL_SECONDS=600
 VIOLET_LIFE_GENERATION_MODE=template
 # llm 模式使用的模型（为空 = 退回模板措辞）
 VIOLET_LIFE_LLM_MODEL=
-# 故事线模式：off（关闭）| light（轻起伏）| drama（小说感，默认；默认 Violet 保持轻起伏，结局始终 HE）
+# 故事线模式：off（关闭）| light（轻起伏）| drama（小说感，默认；默认 Violet 保持轻起伏）
 VIOLET_STORY_MODE=drama
 # 故事线推进节奏：slow（慢热，默认）| normal（标准）| fast（快速测试）
 VIOLET_STORY_PACE=slow
+# 故事线内容尺度：relaxed（自由创作，默认）| standard（仅拦极端自伤）| mild（温和过滤）
+VIOLET_STORY_BOUNDARY=relaxed
+# 故事线结局倾向：open（自然发展，默认）| he（偏向温暖 HE）
+VIOLET_STORY_ENDING=open
 # 故事线自定义题材偏好或避雷（可选，留空按人设自由发挥）
 VIOLET_STORY_PREFERENCE=
 # 故事线导演每日最多调用次数（0 = 按推进节奏默认上限）
@@ -268,9 +276,6 @@ VIOLET_IMAGE_SELF_DECIDE=1
 VIOLET_IMAGE_STYLE=photo
 # low | medium | high | auto (not sent)
 VIOLET_IMAGE_QUALITY=medium
-# 2026-10-31: her voice (optional install: violet voice install)
-VIOLET_VOICE=1
-VIOLET_VOICE_MAX_CHARS=300
 # 2026-11-01: prompt caching -- auto | openai | grok | deepseek | claude | gemini | other; the history window keeps its start
 VIOLET_LLM_PROVIDER=auto
 # Optional stable salt for Grok/Gemini cache routing IDs (leave empty to derive per installation automatically)
@@ -330,13 +335,12 @@ VIOLET_WEB_MAX_BYTES=2000000
 VIOLET_WEB_MAX_REDIRECTS=3
 VIOLET_WEB_BLOCKED_HOSTS=
 VIOLET_WEB_TOOL_TIMEOUT_SECONDS=30
-# 自主探索：部署授权开关（默认关闭）。开启后还需在 Dashboard「联网与探索」页打开；参数见 persona/explore_config.json
-VIOLET_WEB_EXPLORER=0
-VIOLET_WEB_EXPLORER_LLM_MODEL=
 
-# ── QQ 群聊与其他人（渠道“QQ”，SnowLuma；后台“设置 → QQ 群聊与其他人”）────────────────
-# 别人私聊她：off 不理 / known 只回群里认识的人 / all 谁都回
-VIOLET_SOCIAL_PRIVATE=all
+# ── QQ 群聊与其他人（渠道“QQ”，SnowLuma；主推个人 1v1 使用，默认关闭）────────────────
+# 总开关：0 仅个人使用（默认，不处理群消息和陌生人私聊）/ 1 开启群聊与陌生人互动
+VIOLET_SOCIAL_ENABLED=0
+# 开启总开关后，别人私聊她：off 不理（默认）/ known 只回群里认识的人 / all 谁都回
+VIOLET_SOCIAL_PRIVATE=off
 # 群里听主人的话：你（绑定的主人）让她说话、发表情包、收藏表情包，她照做，做不到会说原因；别人的话仍只当聊天
 VIOLET_SOCIAL_OBEY_OWNER=1
 # 决定在群里说不说用的模型；留空 = 和 Chat 一样
@@ -349,6 +353,8 @@ VIOLET_SOCIAL_CONTEXT_MESSAGES=30
 VIOLET_SOCIAL_OWNER_DIGEST=1
 # 表情包：她可以从自己的收藏里挑一个发（收藏在后台“图片”页管理）；每次放进提示词里的常用数量上限（其余用 find_stickers 查找）
 VIOLET_STICKERS=1
+# 表情包入库初筛：quality（仅质量初筛，默认）| off（关闭过滤）| strict（质量与内容初筛）；管理员手动启用或上传始终放行
+VIOLET_STICKER_FILTER=quality
 VIOLET_STICKER_PROMPT_LIMIT=12
 # 你在 QQ 上发给她的表情包自动收藏
 VIOLET_STICKER_AUTO_COLLECT=1
@@ -356,8 +362,6 @@ VIOLET_STICKER_AUTO_COLLECT=1
 VIOLET_STICKER_QQ_SYNC=1
 # 群里 / 别人私聊发来没见过的表情包时用识图模型看一眼（同一个只看一次）
 VIOLET_STICKER_LOOK=1
-# 听懂梗：你的话里有梗百科（后台“她能做的事 → 梗”里下载）或你教过她的梗时，把意思和用法给她看；她也能自己查（本地，不联网）
-VIOLET_MEMES=1
 # 发 QQ 动态（QQ 空间说说）：9:00–23:00，两条至少隔 4 小时，只写她自己的生活
 VIOLET_QZONE_ENABLED=0
 # 每天最多自己发几条动态；0 = 不限（后台手动发的不算）

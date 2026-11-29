@@ -29,8 +29,8 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_created ON llm_usage(created_at);
 
 LABELS = {"ChatAgent": "回复", "MemoryAgent": "记忆整理",
           "proactive": "主动联系", "ProactiveAgent": "主动联系",
-          "social": "群聊 / 别人私聊", "vision": "识图", "aux": "辅助（复核、润色等）",
-          "qzone": "QQ 动态", "explorer": "自主探索"}
+          "social": "群聊 / 别人私聊", "vision": "识图", "aux": "辅助（故事与决断）",
+          "qzone": "QQ 动态"}
 
 
 def _get(obj: Any, name: str) -> Any:
@@ -106,9 +106,82 @@ def summary(db, day: str | None = None) -> dict[str, Any]:
 
 
 def turn(db, turn_id: str) -> dict[str, Any]:
-    """One turn's calls (for the test-mode diagnosis)."""
+    """One turn's LLM usage summary."""
     rows = db.fetch_all("SELECT source, prompt_tokens, completion_tokens, cached_tokens FROM llm_usage WHERE turn_id = ?",
                         (turn_id,))
     return {"calls": len(rows), "prompt": sum(r["prompt_tokens"] for r in rows),
             "completion": sum(r["completion_tokens"] for r in rows), "cached": sum(r["cached_tokens"] for r in rows),
             "sources": [LABELS.get(r["source"], r["source"]) for r in rows]}
+
+
+def daily_series(db, days: int = 14) -> list[dict[str, Any]]:
+    """Multi-day time series of real token usage, messages, and proactive sends for the Control Center chart."""
+    from datetime import date, timedelta
+
+    span = max(1, min(60, int(days)))
+    today_str = db.now()[:10]
+    try:
+        end_day = date.fromisoformat(today_str)
+    except ValueError:
+        end_day = date.today()
+    day_keys = [(end_day - timedelta(days=span - 1 - i)).isoformat() for i in range(span)]
+    start_day = day_keys[0]
+
+    by_day: dict[str, dict[str, Any]] = {
+        d: {
+            "day": d,
+            "tokens": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "calls": 0,
+            "messages": 0,
+            "proactive": 0,
+        }
+        for d in day_keys
+    }
+
+    try:
+        for r in db.fetch_all(
+            "SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS calls, "
+            "SUM(prompt_tokens) AS prompt, SUM(completion_tokens) AS completion, SUM(cached_tokens) AS cached "
+            "FROM llm_usage WHERE substr(created_at, 1, 10) >= ? GROUP BY d",
+            (start_day,),
+        ):
+            slot = by_day.get(r["d"])
+            if slot is not None:
+                p = int(r["prompt"] or 0)
+                c = int(r["completion"] or 0)
+                slot["prompt"] = p
+                slot["completion"] = c
+                slot["tokens"] = p + c
+                slot["cached"] = int(r["cached"] or 0)
+                slot["calls"] = int(r["calls"] or 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        for r in db.fetch_all(
+            "SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS n "
+            "FROM messages WHERE substr(created_at, 1, 10) >= ? GROUP BY d",
+            (start_day,),
+        ):
+            slot = by_day.get(r["d"])
+            if slot is not None:
+                slot["messages"] = int(r["n"] or 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        for r in db.fetch_all(
+            "SELECT substr(created_at, 1, 10) AS d, COUNT(*) AS n "
+            "FROM proactive_events WHERE status = 'sent' AND substr(created_at, 1, 10) >= ? GROUP BY d",
+            (start_day,),
+        ):
+            slot = by_day.get(r["d"])
+            if slot is not None:
+                slot["proactive"] = int(r["n"] or 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    return [by_day[d] for d in day_keys]

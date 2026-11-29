@@ -86,60 +86,250 @@ GLOBAL_FAILURE_LIMIT = 50
 
 _LOGIN_PAGE = """<!doctype html>
 <html lang="{{ lang }}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ t("登录") }} · Violet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{ t("登录") }} · Violet Control Center</title>
 <style>
- :root{--bg:#0c0a1a;--panel:rgba(23,20,44,.78);--line:rgba(255,255,255,.12);--text:#ece9f7;--muted:#a19cba;--accent:#8b5cf6;
-       --accent2:#d946ef;--field:#120f26;--bad:#f87171;color-scheme:dark}
- @media (prefers-color-scheme:light){:root{--bg:#f6f4fc;--panel:rgba(255,255,255,.86);--line:#e2dcf2;--text:#1f1a33;
-       --muted:#6c6787;--field:#fff;--bad:#dc2626;color-scheme:light}}
- *{box-sizing:border-box}
- body{font:14px/1.6 "Inter","Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);
-      background:var(--bg);display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:16px;overflow:hidden}
- body::before,body::after{content:"";position:fixed;width:520px;height:520px;border-radius:50%;filter:blur(90px);opacity:.45;
-      z-index:-1;animation:drift 14s ease-in-out infinite alternate}
- body::before{background:var(--accent);top:-180px;left:-160px}
- body::after{background:var(--accent2);bottom:-200px;right:-160px;animation-delay:-7s}
- form{background:var(--panel);backdrop-filter:blur(18px);border:1px solid var(--line);padding:34px 30px 26px;border-radius:22px;
-      width:100%;max-width:380px;box-shadow:0 30px 80px -30px rgba(40,20,90,.6);animation:rise .5s cubic-bezier(.2,.7,.2,1) both}
- .logo{width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));position:relative;
-      margin-bottom:16px;box-shadow:0 10px 26px -8px var(--accent)}
- .logo::after{content:"";position:absolute;inset:12px;border-radius:50%;border:3px solid rgba(255,255,255,.92);
-      border-top-color:transparent;transform:rotate(-30deg)}
- h1{font-size:22px;margin:0} .sub{color:var(--muted);font-size:13px;margin:2px 0 22px}
- input{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--field);color:var(--text);
-      font:inherit;margin-bottom:12px;transition:border-color .18s,box-shadow .18s}
- input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 4px rgba(139,92,246,.18)}
- button{width:100%;padding:12px;border:0;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));
-      color:#fff;font:inherit;font-size:15px;font-weight:600;cursor:pointer;margin-top:4px;box-shadow:0 10px 24px -10px var(--accent);
-      transition:transform .15s,filter .2s}
- button:hover{filter:brightness(1.08)} button:active{transform:scale(.98)}
- .err{color:var(--bad);font-size:13px;margin-bottom:12px;animation:shake .35s}
- .hint{color:var(--muted);font-size:12px;margin-top:16px}
- .hint code{display:inline-block;white-space:nowrap;font-size:11.5px;padding:1px 6px;border-radius:6px;border:1px solid var(--line);
-      margin-top:4px}
- .langs{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font-size:12px}
- .langs a{color:var(--muted);text-decoration:none} .langs a:hover{color:var(--text)}
- .langs a[aria-current]{color:var(--text);font-weight:600}
- @keyframes rise{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:none}}
- @keyframes drift{to{transform:translate(60px,40px) scale(1.12)}}
- @keyframes shake{0%,100%{transform:none}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+ @property --v-conic-angle{syntax:"<angle>";initial-value:0deg;inherits:false}
+ :root,html[data-theme="dark"]{
+   --bg:#090910;--bg-elev:#11111d;--surface:rgba(20,20,34,.84);--surface-solid:#151524;
+   --surface-2:rgba(30,30,50,.88);--border:rgba(255,255,255,.09);--border-strong:rgba(167,139,250,.32);
+   --ink:#f4f4fb;--ink-2:#a5a8c0;--ink-3:#727692;--accent:#8b5cf6;--accent-bright:#a78bfa;
+   --accent-2:#ec4899;--accent-3:#38bdf8;--bad:#f87171;--bad-bg:rgba(248,113,113,.13);
+   --bad-line:rgba(248,113,113,.36);--sheen:rgba(255,255,255,.15);
+   --shadow:0 30px 90px -24px rgba(0,0,0,.72),0 1px 0 rgba(255,255,255,.06) inset;
+   --press:inset 0 3px 10px rgba(0,0,0,.52),inset 0 1px 2px rgba(0,0,0,.45);
+   --grid-dot:rgba(255,255,255,.065);color-scheme:dark
+ }
+ @media (prefers-color-scheme:light){
+   :root:not([data-theme="dark"]){
+     --bg:#f5f5fb;--bg-elev:#ffffff;--surface:rgba(255,255,255,.88);--surface-solid:#ffffff;
+     --surface-2:rgba(244,243,252,.94);--border:rgba(31,27,62,.10);--border-strong:rgba(109,40,217,.28);
+     --ink:#141326;--ink-2:#4b4a68;--ink-3:#7c7b97;--accent:#7c3aed;--accent-bright:#6d28d9;
+     --accent-2:#db2777;--accent-3:#0284c7;--bad:#dc2626;--bad-bg:rgba(220,38,38,.09);
+     --bad-line:rgba(220,38,38,.28);--sheen:rgba(139,92,246,.14);
+     --shadow:0 28px 72px -24px rgba(52,34,128,.22),0 1px 0 rgba(255,255,255,.95) inset;
+     --press:inset 0 3px 9px rgba(24,16,66,.22),inset 0 1px 2px rgba(24,16,66,.18);
+     --grid-dot:rgba(31,27,62,.075);color-scheme:light
+   }
+ }
+ html[data-theme="light"]{
+   --bg:#f5f5fb;--bg-elev:#ffffff;--surface:rgba(255,255,255,.88);--surface-solid:#ffffff;
+   --surface-2:rgba(244,243,252,.94);--border:rgba(31,27,62,.10);--border-strong:rgba(109,40,217,.28);
+   --ink:#141326;--ink-2:#4b4a68;--ink-3:#7c7b97;--accent:#7c3aed;--accent-bright:#6d28d9;
+   --accent-2:#db2777;--accent-3:#0284c7;--bad:#dc2626;--bad-bg:rgba(220,38,38,.09);
+   --bad-line:rgba(220,38,38,.28);--sheen:rgba(139,92,246,.14);
+   --shadow:0 28px 72px -24px rgba(52,34,128,.22),0 1px 0 rgba(255,255,255,.95) inset;
+   --press:inset 0 3px 9px rgba(24,16,66,.22),inset 0 1px 2px rgba(24,16,66,.18);
+   --grid-dot:rgba(31,27,62,.075);color-scheme:light
+ }
+ *,*::before,*::after{box-sizing:border-box}
+ html,body{
+   margin:0;padding:0;min-height:100dvh;background:var(--bg);color:var(--ink);
+   font:14px/1.55 "Inter","PingFang SC","Microsoft YaHei UI",system-ui,-apple-system,sans-serif;
+   -webkit-font-smoothing:antialiased;overflow-x:clip
+ }
+ body{display:flex;align-items:center;justify-content:center;padding:72px 18px 36px;position:relative}
+ .v-ambient{position:fixed;inset:0;pointer-events:none;z-index:0;overflow:hidden}
+ .v-grid-bg{
+   position:absolute;inset:0;
+   background-image:radial-gradient(var(--grid-dot) 1.25px,transparent 1.25px);
+   background-size:26px 26px;
+   mask-image:radial-gradient(ellipse 70% 65% at 50% 45%,#000 35%,transparent 100%);
+   -webkit-mask-image:radial-gradient(ellipse 70% 65% at 50% 45%,#000 35%,transparent 100%)
+ }
+ .v-orb{position:absolute;border-radius:50%;filter:blur(96px);opacity:.28;animation:v-drift 16s ease-in-out infinite alternate}
+ .v-orb-1{width:500px;height:500px;top:-170px;left:12%;background:radial-gradient(circle,var(--accent),transparent 70%)}
+ .v-orb-2{width:460px;height:460px;bottom:-180px;right:10%;background:radial-gradient(circle,var(--accent-2),transparent 70%);animation-delay:-6s}
+ .v-orb-3{width:340px;height:340px;top:36%;left:54%;background:radial-gradient(circle,var(--accent-3),transparent 72%);opacity:.16;animation-delay:-11s}
+ html[data-theme="light"] .v-orb{opacity:.14}
+ .v-top-bar{
+   position:fixed;top:18px;right:20px;z-index:20;display:flex;align-items:center;gap:8px
+ }
+ .v-seg{
+   display:inline-flex;align-items:center;gap:2px;padding:4px;border-radius:999px;
+   background:var(--surface);backdrop-filter:blur(18px);border:1px solid var(--border);
+   box-shadow:0 8px 24px -10px rgba(0,0,0,.35)
+ }
+ .v-seg a{
+   text-decoration:none;color:var(--ink-2);font-size:12px;font-weight:550;
+   padding:5px 11px;border-radius:999px;transition:background .18s ease,color .18s ease
+ }
+ .v-seg a:hover{color:var(--ink)}
+ .v-seg a[aria-current="true"]{background:var(--accent);color:#fff;box-shadow:0 4px 12px -4px rgba(139,92,246,.7)}
+ .v-pill{
+   display:inline-flex;align-items:center;justify-content:center;gap:6px;
+   border:1px solid var(--border);border-radius:999px;padding:8px 14px;
+   background:var(--surface);backdrop-filter:blur(18px);color:var(--ink-2);
+   font:inherit;font-size:12px;font-weight:600;cursor:pointer;user-select:none;
+   will-change:transform;transition:background .16s ease,color .16s ease,border-color .16s ease,box-shadow .14s ease
+ }
+ .v-pill:hover{color:var(--ink);border-color:var(--border-strong)}
+ .v-pill.is-pressing,.v-btn.is-pressing{box-shadow:var(--press)!important}
+ .v-login-wrap{position:relative;z-index:2;width:100%;max-width:424px;isolation:isolate}
+ .v-login-glow{
+   position:absolute;left:8%;right:8%;bottom:-22px;height:52px;z-index:-1;border-radius:50%;pointer-events:none;
+   background:linear-gradient(90deg,var(--accent),var(--accent-2),var(--accent-3));
+   filter:blur(34px);opacity:.44;animation:v-breathe 4.4s ease-in-out infinite
+ }
+ html[data-theme="light"] .v-login-glow{opacity:.24}
+ .v-login-card{
+   position:relative;border-radius:24px;padding:34px 30px 28px;
+   border:1px solid transparent;box-shadow:var(--shadow);
+   background:
+     linear-gradient(var(--surface-solid),var(--surface-solid)) padding-box,
+     conic-gradient(from var(--v-conic-angle),var(--accent) 0deg,var(--accent-2) 115deg,var(--accent-3) 225deg,var(--accent) 360deg) border-box;
+   animation:v-conic 7.5s linear infinite;
+   will-change:transform;transform-style:preserve-3d;
+   --sheen-x:50%;--sheen-y:50%;--sheen-opacity:0;overflow:hidden
+ }
+ .v-login-card::before{
+   content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:2;
+   background:radial-gradient(420px circle at var(--sheen-x) var(--sheen-y),var(--sheen),rgba(167,139,250,.06) 35%,transparent 65%);
+   opacity:var(--sheen-opacity);transition:opacity .22s ease
+ }
+ .v-login-card>*{position:relative;z-index:3}
+ .v-brand-row{display:flex;align-items:center;gap:14px;margin-bottom:24px}
+ .v-mark{
+   width:48px;height:48px;border-radius:15px;display:grid;place-items:center;flex-shrink:0;
+   font-weight:800;font-size:22px;color:#fff;letter-spacing:-.04em;
+   background:linear-gradient(135deg,var(--accent),var(--accent-2));
+   box-shadow:0 10px 26px -6px rgba(139,92,246,.65),inset 0 1px 1px rgba(255,255,255,.38)
+ }
+ .v-title-wrap{min-width:0}
+ .v-title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+ h1{margin:0;font-size:23px;font-weight:800;letter-spacing:-.03em;line-height:1.15}
+ .v-ver-pill{
+   font-size:11px;font-weight:650;letter-spacing:.02em;padding:2px 8px;border-radius:999px;
+   background:rgba(139,92,246,.16);border:1px solid var(--border-strong);color:var(--accent-bright)
+ }
+ .v-sub{margin:4px 0 0;font-size:13px;color:var(--ink-2)}
+ .v-err{
+   margin:0 0 16px;padding:11px 14px;border-radius:13px;font-size:13px;font-weight:550;
+   color:var(--bad);background:var(--bad-bg);border:1px solid var(--bad-line);
+   animation:v-shake .36s cubic-bezier(.36,.07,.19,.97)
+ }
+ .v-field{display:flex;flex-direction:column;gap:6px;margin-bottom:15px}
+ .v-label-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+ .v-label{font-size:12.5px;font-weight:600;color:var(--ink)}
+ .v-opt{font-size:11.5px;color:var(--ink-3)}
+ .v-input-wrap{position:relative;display:flex;align-items:center}
+ .v-input{
+   width:100%;padding:12px 14px;border-radius:13px;border:1px solid var(--border);
+   background:var(--bg-elev);color:var(--ink);font:inherit;font-size:14px;outline:none;
+   transition:border-color .16s ease,box-shadow .16s ease,background .16s ease
+ }
+ .v-input-pw{padding-right:64px}
+ .v-input:focus{border-color:var(--accent-bright);box-shadow:0 0 0 4px rgba(139,92,246,.2)}
+ .v-eye{
+   position:absolute;right:8px;border:0;border-radius:9px;padding:5px 10px;
+   background:var(--surface-2);color:var(--ink-2);font:inherit;font-size:12px;font-weight:600;
+   cursor:pointer;transition:background .15s ease,color .15s ease
+ }
+ .v-eye:hover{color:var(--ink)}
+ .v-btn{
+   width:100%;margin-top:6px;padding:13px 18px;border:1px solid rgba(255,255,255,.16);
+   border-radius:14px;font:inherit;font-size:15px;font-weight:650;color:#fff;cursor:pointer;
+   background:linear-gradient(135deg,var(--accent),#6d28d9);
+   box-shadow:0 12px 28px -10px rgba(139,92,246,.75);
+   user-select:none;-webkit-tap-highlight-color:transparent;will-change:transform;
+   transition:filter .18s ease,box-shadow .14s ease
+ }
+ .v-btn:hover{filter:brightness(1.08)}
+ .v-btn.is-submitting{opacity:.78}
+ .v-help-box{
+   margin-top:20px;padding-top:16px;border-top:1px solid var(--border);font-size:12.5px;color:var(--ink-2)
+ }
+ .v-help-box summary{
+   cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;
+   color:var(--ink-2);font-weight:550;user-select:none
+ }
+ .v-help-box summary::-webkit-details-marker{display:none}
+ .v-help-box summary::after{content:"+";font-size:15px;color:var(--ink-3);transition:transform .2s ease}
+ .v-help-box[open] summary::after{content:"−";color:var(--accent-bright)}
+ .v-help-body{margin-top:12px;display:flex;flex-direction:column;gap:8px;color:var(--ink-2);line-height:1.6}
+ .v-cmd-row{
+   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+   padding:8px 10px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border)
+ }
+ .v-cmd-row code{
+   font-family:"JetBrains Mono","Cascadia Code",ui-monospace,SFMono-Regular,monospace;
+   font-size:11.5px;color:var(--accent-bright);white-space:nowrap
+ }
+ .v-cmd-row span{font-size:12px;color:var(--ink-2)}
+ .v-step{opacity:0;transform:translate3d(0,14px,0) scale(.99);animation:v-rise .48s cubic-bezier(.22,1.24,.36,1) forwards}
+ .v-s1{animation-delay:20ms}.v-s2{animation-delay:65ms}.v-s3{animation-delay:110ms}
+ .v-s4{animation-delay:155ms}.v-s5{animation-delay:200ms}
+ @keyframes v-conic{to{--v-conic-angle:360deg}}
+ @keyframes v-breathe{0%,100%{transform:scaleX(.92) scaleY(.9);opacity:.30}50%{transform:scaleX(1.06) scaleY(1.15);opacity:.56}}
+ @keyframes v-drift{0%{transform:translate3d(0,0,0) scale(1)}100%{transform:translate3d(38px,26px,0) scale(1.08)}}
+ @keyframes v-rise{to{opacity:1;transform:translate3d(0,0,0) scale(1)}}
+ @keyframes v-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-6px)}45%{transform:translateX(5px)}70%{transform:translateX(-3px)}}
+ @media (max-width:480px){
+   body{padding:64px 14px 28px}
+   .v-login-card{padding:26px 20px 22px;border-radius:20px}
+   .v-top-bar{top:12px;right:12px}
+ }
  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
-<form method="post" action="/auth/login">
-  <div class="logo" aria-hidden="true"></div>
-  <h1>Violet</h1>
-  <div class="sub">{{ t("Control Center 管理后台") }}</div>
-  {% if error %}<div class="err">{{ t(error) }}</div>{% endif %}
-  <input type="text" name="username" placeholder="{{ t('用户名') }}" autocomplete="username" maxlength="32" autofocus>
-  <input type="password" name="password" placeholder="{{ t('密码') }}" autocomplete="current-password" required>
-  <input type="hidden" name="next" value="{{ next_url }}">
-  <button type="submit">{{ t("登录") }}</button>
-  <div class="hint">{{ t("第一次登录请用安装完成时显示的用户名和密码（随机生成，可以一直用，也可以在“账号安全”里改）。忘记了：在服务器上执行") }}<br>
-  <code>/opt/violet/violet info</code> {{ t("查看用户名和地址") }}<br>
-  <code>/opt/violet/violet reset-password</code> {{ t("生成新密码") }}</div>
-  <nav class="langs" aria-label="Language">{% for code, name in langs %}<a href="/auth/login?lang={{ code }}{% if next_url %}&amp;next={{ next_url|urlencode }}{% endif %}"{% if code == lang %} aria-current="true"{% endif %} lang="{{ code }}">{{ name }}</a>{% endfor %}</nav>
-</form></body></html>"""
+<div class="v-ambient" aria-hidden="true">
+  <div class="v-grid-bg"></div>
+  <div class="v-orb v-orb-1"></div>
+  <div class="v-orb v-orb-2"></div>
+  <div class="v-orb v-orb-3"></div>
+</div>
+<div class="v-top-bar">
+  <nav class="v-seg" aria-label="Language">{% for code, name in langs %}<a href="/auth/login?lang={{ code }}{% if next_url %}&amp;next={{ next_url|urlencode }}{% endif %}"{% if code == lang %} aria-current="true"{% endif %} lang="{{ code }}">{{ name }}</a>{% endfor %}</nav>
+  <button type="button" class="v-pill" id="v-login-theme" data-label-dark="{{ t('深色') }}" data-label-light="{{ t('浅色') }}">{{ t("浅色") }}</button>
+</div>
+<main class="v-login-wrap">
+  <div class="v-login-glow" aria-hidden="true"></div>
+  <section class="v-login-card" id="v-login-card">
+    <header class="v-brand-row v-step v-s1">
+      <div class="v-mark" aria-hidden="true">V</div>
+      <div class="v-title-wrap">
+        <div class="v-title-line">
+          <h1>Violet</h1>
+          <span class="v-ver-pill">Control Center</span>
+        </div>
+        <p class="v-sub">{{ t("Control Center 管理后台") }}</p>
+      </div>
+    </header>
+    {% if error %}<div class="v-err" role="alert">{{ t(error) }}</div>{% endif %}
+    <form method="post" action="/auth/login" id="v-login-form">
+      <div class="v-field v-step v-s2">
+        <div class="v-label-row">
+          <label class="v-label" for="v-login-username">{{ t("用户名") }}</label>
+          <span class="v-opt">{{ t("使用令牌登录可留空") }}</span>
+        </div>
+        <div class="v-input-wrap">
+          <input class="v-input" id="v-login-username" type="text" name="username" placeholder="{{ t('用户名') }}" autocomplete="username" maxlength="32" autofocus>
+        </div>
+      </div>
+      <div class="v-field v-step v-s3">
+        <div class="v-label-row">
+          <label class="v-label" for="v-login-password">{{ t("密码") }}</label>
+          <span class="v-opt">{{ t("密码或管理员令牌") }}</span>
+        </div>
+        <div class="v-input-wrap">
+          <input class="v-input v-input-pw" id="v-login-password" type="password" name="password" placeholder="{{ t('密码') }}" autocomplete="current-password" required>
+          <button type="button" class="v-eye" id="v-login-eye" data-show="{{ t('显示') }}" data-hide="{{ t('隐藏') }}">{{ t("显示") }}</button>
+        </div>
+      </div>
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <button type="submit" class="v-btn v-step v-s4" id="v-login-submit">{{ t("登录") }}</button>
+    </form>
+    <details class="v-help-box v-step v-s5">
+      <summary>{{ t("忘记用户名或密码？") }}</summary>
+      <div class="v-help-body">
+        <div>{{ t("第一次登录请用安装完成时显示的用户名和密码（随机生成，可以一直用，也可以在“账号安全”里改）。忘记了：在服务器上执行") }}</div>
+        <div class="v-cmd-row"><code>/opt/violet/violet info</code><span>{{ t("查看用户名和地址") }}</span></div>
+        <div class="v-cmd-row"><code>/opt/violet/violet reset-password</code><span>{{ t("生成新密码") }}</span></div>
+      </div>
+    </details>
+  </section>
+</main>
+<script type="module" src="/static/app/login.js" defer></script>
+</body></html>"""
 
 _NOT_FOUND = "404 Not Found\n"
 
@@ -530,7 +720,6 @@ def _wants_html() -> bool:
 # builds its DOM with nodes and text), so an injected <script> or onerror= could not run even if one got into a page.
 # Styles stay 'unsafe-inline' (the Control Center's stylesheet is inlined, see V14).
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "media-src 'self' blob:; "              # 2026-10-31: the voice 试听 plays the audio it fetched (control_voice.js)
        "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 
 

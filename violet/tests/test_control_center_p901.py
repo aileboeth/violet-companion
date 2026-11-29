@@ -376,18 +376,18 @@ def test_agent_settings_show_the_running_agent_values(env_guard, violetdb, monke
     monkeypatch.delenv("CHAT_LLM_MODEL", raising=False)
     monkeypatch.delenv("CHAT_LLM_MODEL_TEMPERATURE", raising=False)
     from ai.control_config import PROMPT_DIRS
-    monkeypatch.setenv("CHAT_LLM_PROMPT", (PROMPT_DIRS["chat"] / "chat.v1.txt").read_text(encoding="utf-8"))
+    monkeypatch.setenv("CHAT_LLM_PROMPT", (PROMPT_DIRS["chat"] / "chat.v4.txt").read_text(encoding="utf-8"))
     agent = ChatAgent()
     app = make_app(env_guard, violetdb, agents=[agent], monkeypatch=monkeypatch)
     c, _ = login(app, TOKEN)
     rows = {r["key"]: r for r in c.get("/api/control/settings").get_json()["data"]["settings"]}
     assert rows["CHAT_LLM_MODEL"]["value"] == agent._config.reply_model == agent.default_model
     assert rows["CHAT_LLM_MODEL_TEMPERATURE"]["value"] == agent._config.reply_temperature
-    assert rows["prompt.chat"]["running_version"] == "v1" and rows["prompt.chat"]["value"] == ""
-    c.put("/api/control/settings", headers=SAME, json={"changes": {"CHAT_LLM_MODEL": "dash-chat", "prompt.chat": "v2"}})
+    assert rows["prompt.chat"]["running_version"] == "v4" and rows["prompt.chat"]["value"] == ""
+    c.put("/api/control/settings", headers=SAME, json={"changes": {"CHAT_LLM_MODEL": "dash-chat", "prompt.chat": "v4"}})
     rows = {r["key"]: r for r in c.get("/api/control/settings").get_json()["data"]["settings"]}
     assert rows["CHAT_LLM_MODEL"]["value"] == "dash-chat" == agent._config.reply_model
-    assert rows["prompt.chat"]["running_version"] == "v2"
+    assert rows["prompt.chat"]["running_version"] == "v4"
 
 
 def test_proactive_settings_show_the_scheduler_config(env_guard, violetdb, tmp_path, monkeypatch):
@@ -408,12 +408,12 @@ def test_proactive_settings_show_the_scheduler_config(env_guard, violetdb, tmp_p
 def test_env_values_are_shown_the_way_the_code_reads_them(app, monkeypatch):
     c, _ = login(app, TOKEN)
     monkeypatch.setenv("DEBOUNCE_NORMAL", "not-a-number")
-    monkeypatch.delenv("VIOLET_TYPING_MAX_DELAY_SECONDS", raising=False)
-    monkeypatch.setenv("VIOLET_RELATIONSHIP_STATE", "off")
+    monkeypatch.delenv("DEBOUNCE_EXTRA", raising=False)
+    monkeypatch.setenv("VIOLET_MOOD", "off")
     rows = {r["key"]: r for r in c.get("/api/control/settings").get_json()["data"]["settings"]}
     assert rows["DEBOUNCE_NORMAL"]["value"] == 5.0                            # env_float falls back to 5.0
-    assert rows["VIOLET_TYPING_MAX_DELAY_SECONDS"]["value"] == 20.0 and rows["VIOLET_TYPING_MAX_DELAY_SECONDS"]["source"] == "default"
-    assert rows["VIOLET_RELATIONSHIP_STATE"]["value"] is False
+    assert rows["DEBOUNCE_EXTRA"]["value"] == 10.0 and rows["DEBOUNCE_EXTRA"]["source"] == "default"
+    assert rows["VIOLET_MOOD"]["value"] is False
 
 
 def test_main_reload_hook_makes_the_two_switches_immediate(monkeypatch):
@@ -435,9 +435,7 @@ def test_main_reload_hook_makes_the_two_switches_immediate(monkeypatch):
 # ---------------------------------------------------------------- 6. no data inside inline handlers
 
 def test_no_page_has_inline_handlers_with_data_any_more():
-    """The legacy pages (whose inline onclick="..." handlers this used to check) were removed in 0.7.1; what is left --
-    the Control Center and the login page -- builds DOM nodes and puts no ${...} into any inline handler."""
-    files = list((ROOT / "wx_ilink_py" / "templates").glob("*.html")) + list((ROOT / "wx_ilink_py" / "static").glob("*.js"))
+    files = list((ROOT / "web" / "templates").glob("*.html")) + list((ROOT / "web" / "static" / "app").rglob("*.js"))
     assert files
     for path in files:
         for line in path.read_text(encoding="utf-8").splitlines():

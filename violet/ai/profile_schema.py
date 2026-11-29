@@ -70,14 +70,28 @@ PROFILE_KEYS: dict[str, FactKeySpec] = {s.key: s for s in [
 ASK_ORDER = sorted((s for s in PROFILE_KEYS.values() if s.ask_order), key=lambda s: s.ask_order)
 
 # Never auto-persisted (VIOLET_PROFILE_STORE_SENSITIVE=0, the default).
-SENSITIVE_KEY_PREFIXES = ("health", "finance", "religion", "politics", "sexuality", "contact", "id", "address.exact")
+# Only true high-sensitivity PII / credentials / clinical records; everyday physical & emotional care
+# (e.g. stomach issues, allergies, motion sickness, colds) is allowed by default.
+SENSITIVE_KEY_PREFIXES = (
+    "health.clinical", "finance", "religion", "politics", "sexuality", "contact", "id", "address.exact",
+)
+_CAMPUS_OR_WORK_ROOM_SPAN_RE = re.compile(
+    r"(?:教学|实验|自习|办公|科研|综合|行政|会议|活动|图书|琴|画|机|阶梯|报告|医务|理工|文科|理科|信息)(?:楼|馆|室)"
+    r"(?:(?:\s*[A-Za-z东西南北甲乙丙丁]?(?:座|区)|\s*\d+\s*(?:号楼|栋))?(?:\s*\d+\s*(?:层|楼))?\s*[A-Za-z]?\d{1,5}(?:-\d{1,4})?\s*室"
+    r"|\s*\d+\s*(?:号楼|栋))"
+)
+_PRECISE_RESIDENCE_RE = re.compile(
+    r"(?<!\d)\d+\s*(?:号楼|栋|单元|号院|弄)"
+    r"|(?:(?:宿舍|寝室|公寓|小区|家园|花园|新村|雅苑|华府|公馆|房间|住处|家里|住在)[^，,。！!？?\n]{0,10}\d+\s*室)"
+)
+_ROOM_NUMBER_RE = re.compile(r"(?<!\d)\d+\s*室")
 _SENSITIVE_VALUE_RE = re.compile(
-    r"(1[3-9]\d{9}"                                   # mainland mobile number
-    r"|\d{17}[\dXx]"                                  # ID card number
-    r"|[\w.+-]+@[\w-]+\.[\w.]+"                       # e-mail
-    r"|\d{16,19}"                                     # bank card
-    r"|\d+\s*(号楼|栋|单元|室|号院|弄)"                # precise address
-    r"|病|抑郁|焦虑症|确诊|药物|怀孕|宗教|信仰|政治|性取向|存款|负债|工资\d)"
+    r"(?<!\d)1[3-9]\d{9}(?!\d)"                       # mainland mobile number (bounded)
+    r"|(?<!\d)\d{17}[\dXx](?!\d)"                     # 18-digit ID card number (bounded)
+    r"|[\w.+-]+@[\w-]+\.[\w.-]+"                      # e-mail
+    r"|(?<!\d)\d{16,19}(?!\d)"                        # bank card number (bounded)
+    r"|(?:密码|口令|验证码|支付密码|银行卡号?|卡号|身份证号?)\s*[:：是]?\s*[A-Za-z0-9_@#*$!%^&\-]{4,}"
+    r"|(?:存款|负债|余额|月薪|年薪|工资)\s*(?:大概|大约|约|有|是|为|[:：])?\s*\d+(?:\.\d+)?\s*(?:万|千|块|元|k|K|w|W)?"
 )
 
 
@@ -88,7 +102,17 @@ def spec_for(key: str) -> FactKeySpec | None:
 def is_sensitive(key: str, value: str) -> bool:
     if any(key == p or key.startswith(p + ".") for p in SENSITIVE_KEY_PREFIXES):
         return True
-    return bool(_SENSITIVE_VALUE_RE.search(value or ""))
+    text = value or ""
+    if _SENSITIVE_VALUE_RE.search(text):
+        return True
+    # Only strip exact campus/work building+room spans (e.g. "实验楼502室", "办公室301室"),
+    # never let an unrelated mention like "在实验楼上班" or "图书馆旁边" exempt a residential door number.
+    address_text = _CAMPUS_OR_WORK_ROOM_SPAN_RE.sub("", text)
+    if _PRECISE_RESIDENCE_RE.search(address_text):
+        return True
+    if (key.startswith("residence") or key.startswith("address")) and _ROOM_NUMBER_RE.search(address_text):
+        return True
+    return False
 
 
 def sensitivity_for(key: str, value: str) -> str:
@@ -142,7 +166,7 @@ SITUATION_KINDS: dict[str, SituationSpec] = {s.kind: s for s in [
     SituationSpec("activity", "正在做", 3),
     SituationSpec("availability", "是否方便", 3),          # busy / sleeping / free
     SituationSpec("mood", "心情", 6),
-    SituationSpec("health", "身体状况", 12, sensitive=True),
+    SituationSpec("health", "身体状况", 12, sensitive=False),
     SituationSpec("device", "手机状态", 0.5, user_only=False, external_sources=("phone_mcp",)),
 ]}
 BUSY_VALUES_RE = re.compile(r"(忙|开会|考试|上课|睡|勿扰|别打扰|不要打扰|没空|不方便|busy|sleep)", re.IGNORECASE)

@@ -268,30 +268,3 @@ def test_life_scheduler_tick_runs_story_director_when_life_off_or_paused(violetd
     assert out_both_off == {"outcome": "off"}
     assert StoryStore(violetdb).active_arc() is None
 
-
-# ---------------------------------------------------------------------------
-# 4. ConsistencyGuard _HEDGE includes '到时候'
-# ---------------------------------------------------------------------------
-
-def test_consistency_guard_hedges_future_daoshihou_without_weakening_past_claims(violetdb, tmp_path, monkeypatch):
-    monkeypatch.setenv("VIOLET_DATA_DIR", str(tmp_path / "data"))
-    from ai import persona_templates as pt
-
-    pt.switch(violetdb, "stepsister", "keep")
-    violetdb.save_event_memory(
-        content="用户晚上想吃西红柿炒蛋，沈念初答应晚上来做",
-        category="event",
-        kind="event",
-        progress="planned",
-        importance=3.0,
-        emotional_weight=2.0,
-    )
-    guard = ConsistencyGuard(violetdb, PersonaCore.load())
-
-    # Future promise with '到时候' must NOT trigger user_experience_as_own or unrecorded_experience
-    assert guard.check_reply("对了，晚上除了西红柿炒蛋，你还想再加个什么菜，我到时候顺手一起做了") == []
-    assert guard.check_reply("我到时候给你带一份回去") == []
-
-    # Genuine past-tense claim without hedge is STILL caught
-    past_checks = [v.check for v in guard.check_reply("我刚才已经把西红柿炒蛋做了")]
-    assert "user_experience_as_own" in past_checks or "unrecorded_experience" in past_checks

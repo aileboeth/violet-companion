@@ -186,9 +186,7 @@ def signature(db, adapter) -> str | None:
 def tick(runtime, rng: random.Random | None = None) -> dict[str, Any] | None:
     """One background round. Never raises."""
     try:
-        from ai import permissions, test_mode
-        if test_mode.active():
-            return None
+        from ai import permissions
         touches, sign = permissions.level("qq_touches") == "self", permissions.level("qq_signature") == "self"
         if not touches and not sign:
             return None

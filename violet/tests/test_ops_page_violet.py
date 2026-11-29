@@ -195,27 +195,24 @@ def test_persona_is_a_control_center_page_and_login_lands_there(made):
 
 
 def test_the_control_page_carries_its_stylesheet_inline(made):
-    """On the user's browser the separate /static/control.css request failed while every script loaded: plain text."""
+    """The primary stylesheet is inlined into /control so flaky proxies cannot drop it."""
     app, _client = made
     page = _admin(app).get("/control").get_data(as_text=True)
-    css = (ROOT / "wx_ilink_py" / "static" / "control.css").read_text(encoding="utf-8")
-    assert '<link rel="stylesheet" href="/static/control.css">' not in page
+    css = (ROOT / "web" / "static" / "app" / "app.css").read_text(encoding="utf-8")
+    assert '<link rel="stylesheet" href="/static/app/app.css">' not in page
     assert "<style>\n" + css + "\n</style>" in page
     assert page.index("<style>") < page.index("</head>")
 
 
 def test_the_page_has_the_new_tabs_and_scripts_build_no_html():
-    html = (ROOT / "wx_ilink_py" / "templates" / "control.html").read_text(encoding="utf-8")
-    # 2026-11-11 regroup: the log is a sub-tab of 运行情况 (control.js SUBS)
-    assert 'data-tab="persona"' in html and 'id="tab-persona"' in html
-    assert 'data-tab="run"' in html and 'id="tab-logs"' in html
-    assert '["logs", "日志"]' in (ROOT / "wx_ilink_py" / "static" / "control.js").read_text(encoding="utf-8")
-    assert '<script src="/static/control_persona.js"></script>' in html and "/static/control_logs.js" in html
+    html = (ROOT / "web" / "templates" / "control.html").read_text(encoding="utf-8")
+    for view in ("overview", "persona", "channels", "memory", "media", "models", "system"):
+        assert f'data-view="{view}"' in html, view
     assert 'href="/persona"' not in html
-    for name in ("control_persona.js", "control_logs.js", "control_channels.js"):
-        js = (ROOT / "wx_ilink_py" / "static" / name).read_text(encoding="utf-8")
+    for p in sorted((ROOT / "web" / "static" / "app").rglob("*.js")):
+        js = p.read_text(encoding="utf-8")
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
-            assert sink not in js, (name, sink)
-    channels = (ROOT / "wx_ilink_py" / "static" / "control_channels.js").read_text(encoding="utf-8")
-    assert "/api/control/wechat" in channels and 'href: "/"' not in channels
+            assert sink not in js, (p.name, sink)
+    channels = (ROOT / "web" / "static" / "app" / "views" / "channels.js").read_text(encoding="utf-8")
+    assert "/api/control/wechat" in channels
     assert not (ROOT / "wx_ilink_py" / "templates" / "persona.html").exists()

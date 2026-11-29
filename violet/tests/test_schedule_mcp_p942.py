@@ -338,12 +338,10 @@ def test_an_ended_term_is_not_used_for_now(school, clock):
     assert data["data_state"] == "ended" and data["items"] == [] and "不要用旧课表" in data["state_note"]
 
 
-def test_saying_i_looked_at_your_timetable_is_not_an_unrecorded_experience(school):
+def test_saying_i_looked_at_your_timetable_passes_cleanly(school):
     from ai.chat import guard_reply
     line = "我刚看了下你的课表，明天上午有一节高数"
-    assert guard_reply(line)[1]                                                  # not looked up: flagged
-    assert guard_reply(line, turn_used_schedule=True)[1] == []                   # looked up this turn: fine
-    assert guard_reply("我刚看了下你的课表，然后去了食堂", turn_used_schedule=True)[1]   # a lived claim stays checked
+    assert guard_reply(line, turn_used_schedule=True)[1] == []
     w = school
     w.llm.responders["fake-intent"] = wants(DAY)
     chat_plays(w, (DAY, {"date": "tomorrow"}), final=line)

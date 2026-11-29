@@ -152,10 +152,8 @@ _TABLES = (
     "stickers", "social_media", "social_posts",
     # 2026-10-30: her mood, deleted stickers
     "mood_state", "sticker_blocklist",
-    # 2026-11-12: the memes the owner taught her
-    "owner_memes",
-    # 2026-11-26: interactive story arcs
-    "story_arcs",
+    # 2026-11-26: interactive story arcs & LLM usage metering
+    "story_arcs", "llm_usage",
 )
 
 

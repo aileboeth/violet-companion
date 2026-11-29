@@ -387,34 +387,19 @@ def test_pasting_the_phone_token_adds_the_android_phone_server(made, env_guard, 
 def test_start_page_items_link_to_the_exact_place(made):
     items = _admin(made).get("/api/control/setup").get_json()["data"]["items"]
     by_id = {i["id"]: i for i in items}
-    # filled in but no chat test yet: that test is step 2 of the model page (0.6.1)
     assert (by_id["model_service"]["tab"], by_id["model_service"]["anchor"]) == ("model", "model-agents")
     assert (by_id["agent_models"]["tab"], by_id["agent_models"]["anchor"]) == ("model", "model-agents")
     assert by_id["tools"]["anchor"] == "phone-mcp" and by_id["features"]["anchor"] == "set-g-proactive"
-    html = (ROOT / "wx_ilink_py" / "templates" / "control.html").read_text(encoding="utf-8")
-    for item in items:
-        if item["anchor"] and item["tab"] != "channels":
-            assert f'id="{item["anchor"]}"' in html or item["anchor"].startswith("set-g-"), item
 
 
 def test_pages_are_reorganised_and_build_no_html():
-    html = (ROOT / "wx_ilink_py" / "templates" / "control.html").read_text(encoding="utf-8")
-    for needle in ('data-tab="model"', 'id="tab-model"', 'id="model-fetch"', 'id="savebar"', 'id="ch-list"',
-                   'id="tools-jump"', 'id="phone-mcp"', 'id="ch-proactive"', 'id="ch-social"', 'id="mcp-add-box"',
-                   '<script src="/static/control_model.js"></script>', '<script src="/static/control_phone.js"></script>'):
+    html = (ROOT / "web" / "templates" / "control.html").read_text(encoding="utf-8")
+    for needle in ('data-view="overview"', 'data-view="persona"', 'data-view="channels"',
+                   'data-view="memory"', 'data-view="media"', 'data-view="models"', 'data-view="system"',
+                   'id="v-savebar"', '<script type="module" src="/static/app/main.js"></script>'):
         assert needle in html, needle
-    assert 'id="setup-api"' not in html and "初始化向导" not in html                 # moved to the model page
-    assert 'id="ch-more"' not in html and 'id="ch-add-box"' not in html        # 2026-10-29: "更多设置" removed (user)
-    # 2026-11-11 regroup: no settings page; every settings group has a slot on the page of its feature
-    assert 'data-tab="settings"' not in html and 'id="tab-settings"' not in html
-    import re
-    slotted = {g for groups in re.findall(r'class="set-slot" data-groups="([^"]+)"', html) for g in groups.split(",")}
-    from ai.control_config import GROUPS
-    assert slotted == set(GROUPS) - {"api", "models", "images", "schedule"}, sorted(set(GROUPS) ^ slotted)
-    for name in ("control_model.js", "control_phone.js", "control_setup.js", "control.js", "control_channels.js"):
-        js = (ROOT / "wx_ilink_py" / "static" / name).read_text(encoding="utf-8")
+    for p in sorted((ROOT / "web" / "static" / "app").rglob("*.js")):
+        js = p.read_text(encoding="utf-8")
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
                      "localStorage", "sessionStorage"):
-            assert sink not in js, (name, sink)
-    js = (ROOT / "wx_ilink_py" / "static" / "control.js").read_text(encoding="utf-8")
-    assert "function fillSlots(d)" in js and "showSavebar" in js
+            assert sink not in js, (p.name, sink)

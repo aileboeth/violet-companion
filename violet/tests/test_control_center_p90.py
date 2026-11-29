@@ -293,11 +293,7 @@ def test_settings_list_only_whitelisted_keys_and_never_the_api_key(admin):
     # and re-reads VIOLET_SIMULATE_TYPING); 9.0 labelled those two "restart". Violet stage 3 added settings that are
     # read once at start (timezone, sessions, logging, send retries, ...): exactly those say "restart"
     restart = {k for k, r in rows.items() if r["effect"] == "restart"}
-    assert restart == {"VIOLET_LIFE_LLM_MODEL", "VIOLET_ASYNC_MEMORY", "VIOLET_SEMANTIC_GUARD_MODEL",
-                       "VIOLET_SEMANTIC_GUARD_MAX_CALLS_PER_DAY", "VIOLET_SEMANTIC_GUARD_MAX_TOKENS_PER_DAY",
-                       "VIOLET_SEND_MAX_ATTEMPTS", "VIOLET_SEND_RETRY_DELAY_SECONDS", "VIOLET_STARTUP_MESSAGE",
-                       "VIOLET_TIMEZONE", "VIOLET_LOG_LEVEL", "VIOLET_DASHBOARD_IDLE_MINUTES",
-                       "VIOLET_DASHBOARD_SESSION_HOURS"}
+    assert restart == {"VIOLET_STARTUP_MESSAGE", "VIOLET_TIMEZONE", "VIOLET_LOG_LEVEL"}
 
 
 def test_no_setting_caps_the_number_of_messages_in_a_reply():
@@ -439,11 +435,11 @@ def test_a_failed_apply_puts_the_previous_settings_back(env_guard):
 def test_prompt_version_setting_switches_the_prompt_text_and_back(env_guard):
     from ai import control_config as cc
     versions = cc.prompt_versions("chat")
-    assert {"v1", "v2"} <= set(versions)
+    assert "v4" in set(versions)
     os.environ["CHAT_LLM_PROMPT"] = "env prompt"
     store = cc.ControlStore(env_guard)
-    store.save({"prompt.chat": "v2"}, "test", apply=cc.apply_overrides)
-    assert os.environ["CHAT_LLM_PROMPT"] == (cc.PROMPT_DIRS["chat"] / "chat.v2.txt").read_text(encoding="utf-8")
+    store.save({"prompt.chat": "v4"}, "test", apply=cc.apply_overrides)
+    assert os.environ["CHAT_LLM_PROMPT"] == (cc.PROMPT_DIRS["chat"] / "chat.v4.txt").read_text(encoding="utf-8")
     store.save({"prompt.chat": None}, "test", apply=cc.apply_overrides)
     assert os.environ["CHAT_LLM_PROMPT"] == "env prompt"
 
@@ -588,18 +584,19 @@ def test_overview_has_status_but_no_private_content(admin, violetdb):
 # ---------------------------------------------------------------- front end
 
 def test_control_page_script_never_builds_html_from_data():
-    root = Path(__file__).resolve().parent.parent / "wx_ilink_py"
-    js = (root / "static" / "control.js").read_text(encoding="utf-8")
-    for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
-        assert banned not in js, banned
-    html = (root / "templates" / "control.html").read_text(encoding="utf-8")
-    # 2026-11-09 (Control Center languages): the page's language is the only value written into the template
-    # (one of wx_ilink_py/i18n.SUPPORTED, picked by i18n.pick); no data
+    web_root = Path(__file__).resolve().parent.parent / "web"
+    js_files = sorted((web_root / "static" / "app").rglob("*.js"))
+    assert js_files
+    for p in js_files:
+        js = p.read_text(encoding="utf-8")
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+                       "localStorage", "sessionStorage"):
+            assert banned not in js, (p.name, banned)
+    html = (web_root / "templates" / "control.html").read_text(encoding="utf-8")
     import re
-    assert "<script src=\"/static/control.js\"></script>" in html
+    assert '<script type="module" src="/static/app/main.js"></script>' in html
     assert set(re.findall(r"\{\{\s*([^}]*?)\s*\}\}", html)) <= {"lang", "lang or 'zh-CN'"}
     assert set(re.findall(r"\{%\s*([^%]*?)\s*%\}", html)) <= {"if translated", "endif"}
-    assert "localStorage" not in js and "sessionStorage" not in js
 
 
 def test_the_old_memories_page_is_gone():

@@ -177,18 +177,12 @@ def test_clearing_the_memory_also_clears_her_mood(violetdb, tmp_path, monkeypatc
 
 
 def test_flow_page_step_with_a_model_conversation_can_be_drawn():
-    """messagesView() named its total `chars` -- the same name as the chars() function it calls two lines below, so a
-    finished 生成回复 threw "chars is not a function" and showed nothing (a skipped step has no conversation)."""
-    js = (APP / "wx_ilink_py" / "static" / "control_flow.js").read_text(encoding="utf-8")
-    body = js[js.index("function messagesView"):js.index("function watch")]
-    assert "chars(String(text).length)" in body and "const chars" not in body and "let chars" not in body
+    js = (APP / "web" / "static" / "app" / "views" / "system.js").read_text(encoding="utf-8")
+    assert "/api/control/flow" in js
 
 
 def test_the_language_can_be_changed_in_the_general_settings():
-    html = (APP / "wx_ilink_py" / "templates" / "control.html").read_text(encoding="utf-8")
-    assert 'id="set-g-language"' in html and 'id="set-lang-box"' in html
-    js = (APP / "wx_ilink_py" / "static" / "control_i18n.js").read_text(encoding="utf-8")
-    assert 'getElementById("set-lang-box")' in js
-    # 2026-11-11 regroup: no settings page any more -- the picker is on 系统, shown from the start
-    system = html[html.index('id="tab-system"'):html.index('id="tab-model"')]
-    assert 'id="set-g-language">' in system and 'id="set-lang-box"' in system
+    html = (APP / "web" / "templates" / "control.html").read_text(encoding="utf-8")
+    assert 'id="v-lang-btn"' in html
+    js = (APP / "web" / "static" / "app" / "core" / "i18n.js").read_text(encoding="utf-8")
+    assert "violet_lang=" in js

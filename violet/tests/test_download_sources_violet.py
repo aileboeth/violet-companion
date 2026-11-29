@@ -143,7 +143,7 @@ def test_the_settings_page_offers_every_source_with_auto_as_default():
     from ai import control_config as cc
     setting = cc.BY_KEY["VIOLET_DOWNLOAD_SOURCE"]
     assert setting.default == "auto" and [v for v, _ in setting.choices] == list(vs.KEYS)
-    assert setting.group == cc.BY_KEY["VIOLET_UPDATE_MODE"].group == "updates"
+    assert setting.group == cc.BY_KEY["VIOLET_UPDATE_MODE"].group == "system"
     assert cc.validate("VIOLET_DOWNLOAD_MIRROR", "https://gh.example.com") == "https://gh.example.com/"
     for bad in ("https://github.com/x", "https://a@b.example/"):
         with pytest.raises(ValueError):
@@ -178,29 +178,6 @@ def test_web_search_source_never_comes_from_the_custom_address(monkeypatch):
     assert asked == [sx.SOURCE_URL, "http://8.217.135.233:9999/" + sx.SOURCE_URL]
     with pytest.raises(sx.SearxngError, match="GitHub"):
         sx._download_source(lambda url, limit, report=None: (_ for _ in ()).throw(OSError("down")), None, [vs.GITHUB])
-
-
-def test_voice_sources_from_a_mirror_must_match_the_recorded_hashes(tmp_path):
-    from tools import violet_voice as vv
-    assert set(vv.SOURCE_SHA256) == set(vv.SOURCES)
-    good = {"src": b"cosyvoice", "matcha": b"matcha"}
-    import hashlib
-
-    def fetch(url, target):
-        name = "src" if "CosyVoice" in url else "matcha"
-        target.write_bytes(good[name])
-    original = dict(vv.SOURCE_SHA256)
-    try:
-        vv.SOURCE_SHA256.update({k: hashlib.sha256(v).hexdigest() for k, v in good.items()})
-        assert vv._download_sources(tmp_path, fetch, None, [vs.BUILT_IN[0]]) == "加速站 p.jackyu.cn"
-        vv.SOURCE_SHA256["matcha"] = "0" * 64
-        with pytest.raises(vv.VoiceError, match="SHA-256"):
-            vv._download_sources(tmp_path, fetch, None, [vs.BUILT_IN[0]])
-        # github.com itself is trusted as before (an archive GitHub regenerated still installs)
-        assert vv._download_sources(tmp_path, fetch, None, [vs.GITHUB]) == "GitHub"
-    finally:
-        vv.SOURCE_SHA256.clear()
-        vv.SOURCE_SHA256.update(original)
 
 
 # ---------------------------------------------------------------------------------------------- install.sh

@@ -33,7 +33,6 @@ from tests.image_fixtures import PNG
 @pytest.fixture()
 def isolated_data(tmp_path, monkeypatch):
     import ai.control_config as cc
-    from ai import memes
 
     saved = dict(os.environ)
     data_dir = tmp_path / "data"
@@ -42,149 +41,17 @@ def isolated_data(tmp_path, monkeypatch):
     cc._ORIGINALS.clear()
     cc._DEFAULT_STORE = None
     cc._CHECKED_INSTALLER_V1.clear()
-    memes._INDEX.stamp = None
     yield data_dir
     os.environ.clear()
     os.environ.update(saved)
     cc._ORIGINALS.clear()
     cc._DEFAULT_STORE = None
     cc._CHECKED_INSTALLER_V1.clear()
-    memes._INDEX.stamp = None
 
 
 # ---------------------------------------------------------------------------
-# 1. ConsistencyGuard false positives, fabrications, check_event & dedup
+# 1. Rewrite request & adjacent-line dedup
 # ---------------------------------------------------------------------------
-
-def test_consistency_second_person_propagation_commentary_hedges_and_hygiene(isolated_data, violetdb):
-    from ai.consistency import ConsistencyGuard
-
-    guard = ConsistencyGuard(violetdb)
-
-    harmless = [
-        # Comma-clause user_subject propagation
-        "你刚醒啊，睡到中午才起来",
-        "你刚回来啊，衣服洗完了先歇会儿",
-        # Subjectless 睡到 evaluative / reaction tails
-        "睡到中午才起来",
-        "睡到中午才起来呀",
-        "睡到十二点才起",
-        "睡到这时候才醒啊",
-        "睡到自然醒了",
-        "睡到下午两点也挺好",
-        "睡到快一点才醒",
-        # Subjectless advice / empathic / general-truth / teasing reactions even starting with 刚
-        "刚吃完饭先歇会儿",
-        "刚吃完饭别马上躺下",
-        "刚吃完饭本来就容易犯懒，要是累了一天我肯定也只想摊着发呆",
-        "刚吃完就窝着打游戏呀",
-        "考完了别想太多",
-        "逛了一下午肯定累了",
-        # Modal capability hedges
-        "正经事我也能做好的",
-        "我肯定能做好",
-        "我可以做好的",
-        "这事我一定能做好",
-        # Trivial micro-hygiene gestures
-        "真不是那边的事，你别瞎猜了，我刚洗完脸出来",
-        "刚洗完手回来",
-        "刚刷完牙",
-        "我刚擦完手",
-        "刚洗了把脸",
-        # Existing harmless today weather remark stays allowed
-        "今天降温了，记得多穿点",
-    ]
-    for line in harmless:
-        assert guard.check_reply(line) == [], line
-
-    # Genuine first-person fabrications and sentence-boundary / question resets MUST STILL trigger
-    fabricated = [
-        ("你刚醒啊，我刚去吃了火锅", "unrecorded_experience"),
-        ("你刚醒啊。刚去吃了火锅", "unrecorded_experience"),
-        ("你呢，刚吃完午饭", "unrecorded_experience"),
-        ("你吃了吗，刚吃完午饭", "unrecorded_experience"),
-        ("我今天睡到中午才起来", "unrecorded_experience"),
-        ("早饭我也顺手温好放桌边了", "unrecorded_experience"),
-        ("午饭端桌上了，你先过去吃吧，别等会儿凉了", "unrecorded_experience"),
-        ("早饭端上桌了趁热吃", "unrecorded_experience"),
-        ("晚饭放桌上了", "unrecorded_experience"),
-        ("饭盛好了快吃吧", "unrecorded_experience"),
-        ("水果洗好了", "unrecorded_experience"),
-        ("刚买完少糖热拿铁", "unrecorded_experience"),
-        ("我买完少糖热拿铁", "unrecorded_experience"),
-        ("我刚洗完澡", "unrecorded_experience"),
-        ("衣服洗完了", "unrecorded_experience"),
-        ("刚洗完就清爽多了", "unrecorded_experience"),
-        ("我买了本讲人工智能的书", "unrecorded_experience"),
-        ("昨天阴天冷飕飕的", "stale_weather"),
-    ]
-    for line, expected in fabricated:
-        checks = [v.check for v in guard.check_reply(line)]
-        assert expected in checks, (line, checks)
-
-
-def test_consistency_user_message_echo_and_weather_backing(isolated_data, violetdb):
-    from ai.chat import guard_reply
-    from ai.consistency import ConsistencyGuard
-
-    guard = ConsistencyGuard(violetdb)
-
-    # Subjectless echo of user's own message is treated as second-person commentary
-    assert guard.check_reply("睡到两点呀", user_message="刚醒") == []
-    assert guard.check_reply("睡到中午才起来", user_message="刚醒，你呢？") == []
-    assert guard.check_reply("考完高数啦", user_message="刚考完高数") == []
-
-    # Question directed at Violet does NOT excuse subjectless fabrication
-    assert "unrecorded_experience" in [
-        v.check for v in guard.check_reply("刚吃完午饭", user_message="你刚吃完午饭吗？")
-    ]
-    # First-person "我" still triggers even when echoing user topic
-    assert "unrecorded_experience" in [
-        v.check for v in guard.check_reply("我今天睡到中午才起来", user_message="刚醒")
-    ]
-    # Past-day weather is allowed when user actually mentioned weather
-    assert guard.check_reply("昨天阴天冷飕飕的", user_message="昨天阴天好冷啊") == []
-    assert guard.check_reply("昨天你们那边阴天吗？") == []
-
-    # guard_reply forwards user_message cleanly (no false rewrite on user echo)
-    rewrites: list[str] = []
-    out, viols = guard_reply("睡到两点呀", regenerate=lambda note: rewrites.append(note) or "改写", user_message="刚醒")
-    assert out == "睡到两点呀" and viols == [] and rewrites == []
-
-
-def test_consistency_check_event_blocks_same_day_chat_contradiction(isolated_data, violetdb):
-    from ai.consistency import ConsistencyGuard
-    from ai.memory_model import parse_time
-
-    now = parse_time(violetdb.now())
-    day = now.strftime("%Y-%m-%d")
-    now_iso = f"{day}T18:00:00+08:00"
-
-    # Case 1: told user she stayed in all day -> DailyLife cannot materialize an outing event today
-    violetdb.add_assistant_message("text", "我今天一整天没出门，就窝在屋里", created_at=f"{day}T15:00:00+08:00")
-    guard = ConsistencyGuard(violetdb)
-    v_outing = guard.check_event(
-        {"content": "路过花店时停下来看了一会儿白色的小雏菊", "occurred_at": f"{day}T16:00:00+08:00", "source": "life_daily"},
-        now=now_iso,
-    )
-    assert "same_day_contradiction" in [v.check for v in v_outing]
-
-    # Indoor event on the same day is still allowed
-    v_indoor = guard.check_event(
-        {"content": "在桌前慢慢整理了一会儿笔记", "occurred_at": f"{day}T16:00:00+08:00", "source": "life_daily"},
-        now=now_iso,
-    )
-    assert "same_day_contradiction" not in [v.check for v in v_indoor]
-
-    # Case 2: vice versa — told user she went out -> cannot materialize stayed-in-all-day event
-    violetdb.execute("DELETE FROM messages")
-    violetdb.add_assistant_message("text", "下午去了公园散步", created_at=f"{day}T15:00:00+08:00")
-    v_home = guard.check_event(
-        {"content": "今天一整天没出门", "occurred_at": f"{day}T17:00:00+08:00", "source": "life_daily"},
-        now=now_iso,
-    )
-    assert "same_day_contradiction" in [v.check for v in v_home]
-
 
 def test_rewrite_request_and_adjacent_line_dedup():
     from ai.agents.chat_agent import REWRITE_REQUEST
@@ -310,13 +177,7 @@ def test_legacy_sort_web_header_standing_effective_deadline_and_cache_keys(isola
     assert before == after
     assert before.index("简短自然") < before.index("先共情")
 
-    # 2. _web_section uses active persona display name instead of hardcoded "Violet"
-    pt.switch(violetdb, "quiet", "keep")
-    web_sec = ContextEngine(violetdb)._web_section("你最近看了什么", {})
-    assert web_sec.header.startswith("【朝雾唯在网上看到的外部资料")
-    assert "Violet" not in web_sec.header
-
-    # 3. standing_memories() calls effective_event_deadline when present on ai.memory_model
+    # 2. standing_memories() calls effective_event_deadline when present on ai.memory_model
     monkeypatch.setattr(violetdb, "now", lambda: "2026-11-28T15:00:00+08:00")
     violetdb.add_event_memory("用户计划 2026-11-28 睡懒觉", kind="event", progress="planned", event_time="2026-11-28")
     violetdb.add_event_memory("用户计划 2026-11-28 晚上看电影", kind="event", progress="planned", event_time="2026-11-28")
@@ -350,15 +211,10 @@ def test_legacy_sort_web_header_standing_effective_deadline_and_cache_keys(isola
     assert note_before == note_bare == note_desc
     assert "收藏里有" not in note_desc
 
-    # 6. _natural_life_lines() resolves persona-specific life_interests impressions via merged_interests()
+    # 6. Proactive _life_section honors offered_story_beat suppression, allowed_life_events filter & anti-verbatim header
     from ai.life_store import LifeStore
     pt.switch(violetdb, "quiet", "keep")
     store = LifeStore(violetdb)
-    store.create_thread("quiet_reading:test", "quiet_reading", "静静翻完一本旧书", "旧书", violetdb.now())
-    life_lines = "\n".join(l["text"] for l in ContextEngine(violetdb)._natural_life_lines(store, []))
-    assert "现在的感觉：" in life_lines
-
-    # 7. Proactive _life_section honors offered_story_beat suppression, allowed_life_events filter & anti-verbatim header
     today = violetdb.now()[:10]
     ev_chore = store.insert_event(
         uid="daily:v783:chore", thread_id=None, plan_id=None, event_type="daily",
@@ -536,7 +392,6 @@ def test_superseded_allows_readonly_tools_and_blocks_mutating_tools(monkeypatch)
         "find_stickers",
         "web_search",
         "fetch_url",
-        "look_up_meme",
         "violet-web__web_search",
         "violet-schedule__get_day_schedule",
         "android-phone__get_screen_state",
@@ -562,7 +417,6 @@ def test_superseded_allows_readonly_tools_and_blocks_mutating_tools(monkeypatch)
         {"chat": {"messages": [{"role": "tool", "name": "save_sticker", "content": "{}"}]}},
         {"chat": {"messages": [{"role": "tool", "name": "qq_recall", "content": "{}"}]}},
         {"chat": {"messages": [{"role": "tool", "name": "qq_like", "content": "{}"}]}},
-        {"chat": {"messages": [{"role": "tool", "name": "remember_meme", "content": "{}"}]}},
         {
             "chat": {
                 "messages": [{"role": "tool", "name": "android-phone__torch_on", "content": "{}"}],

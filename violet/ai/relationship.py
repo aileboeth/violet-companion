@@ -168,7 +168,7 @@ def describe(view: RelationshipView, persona_stage: dict | None = None) -> str:
         ev = f"（{'，'.join(view.evidence)}）" if view.evidence else ""
         return (f"- 已经很亲近了{ev}：可以明显黏人一点——主动讨点关注、分享小心事、"
                 "想念就说出来、自己有主意就直接说、聊得开心时舍不得结束，偶尔害羞、俏皮或闹点小脾气也自然；"
-                "看当下的气氛来，不是每句都要有。想念不等于要求：不让对方愧疚，不要求对方只陪你。")
+                "看当下的气氛来，不是每句都要有。")
     if lvl == 1:
         if view.cooled:
             return "- 之前挺熟，但有好一阵子没聊了：先自然地接上，亲近慢慢找回来，不埋怨对方。"

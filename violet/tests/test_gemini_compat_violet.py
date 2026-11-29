@@ -445,16 +445,11 @@ def test_w_p0_4_p0_5_p0_6_p1_1_social_llm_wire_compat(monkeypatch):
 # W-P0-6 & W-P1-2 & W-P2-3: max_tokens, <think> stripping, raw_decode, list_models
 # ---------------------------------------------------------------------------
 
-def test_w_p0_6_p1_2_aux_llm_semantic_guard_life_proposer_and_explorer(violetdb, monkeypatch):
+def test_w_p0_6_p1_2_aux_llm_and_parse_json(violetdb, monkeypatch):
     from ai.aux_llm import AuxLLM, AuxLLMConfig, parse_json_object
-    from ai.life_proposer_llm import DEFAULT_LLM
-    from ai.semantic_guard import SemanticGuard
     from ai.social.llm import parse_object
 
     assert AuxLLMConfig(purpose="p", model="m").max_output_tokens == 1024
-    assert DEFAULT_LLM["max_output_tokens"] == 1024
-    sg = SemanticGuard(violetdb)
-    assert sg.llm.config.max_output_tokens == 1024 and sg.llm.config.timeout_seconds == 15.0
 
     # raw_decode + <think> stripping ignores braces in <think> and trailing text
     tricky = '<think>let me check {bad json} first</think>\nSure, here it is: {"ok": true, "n": 2}\ntrailing {ignored}'

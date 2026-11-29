@@ -1,5 +1,5 @@
-"""Where Violet downloads things from GitHub (Violet 0.7.59; user 2026-11-08: updates, the phone relay, web search and
-voice must also work on servers in mainland China, where github.com is often unreachable).
+"""Where Violet downloads things from GitHub (Violet 0.7.59; updates, the phone relay, and web search
+must also work on servers in mainland China, where github.com is often unreachable).
 
 A GitHub mirror is a prefix put in front of the github.com address ("https://p.jackyu.cn/" +
 "https://github.com/..."). The setting "下载来源" (VIOLET_DOWNLOAD_SOURCE, page 设置 -> 版本更新) picks:
@@ -12,7 +12,6 @@ A GitHub mirror is a prefix put in front of the github.com address ("https://p.j
 What protects a download that came through a mirror (the mirror is a stranger's server):
   * Violet updates: release.json signed by the release key (tools/violet_sign.py) and the SHA-256 in it
   * the phone relay: Violet MCP's SHA256SUMS.txt signed by its relay key
-  * voice: the source archives' SHA-256 written in tools/violet_voice.py
   * web search: nothing can be checked (SearXNG's current main line) -- so only GitHub and the BUILT-IN mirrors are
     used for it, never the custom address: the setting is written by Violet's unprivileged service account, and the
     install runs as root.

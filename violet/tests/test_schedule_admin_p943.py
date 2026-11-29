@@ -113,15 +113,13 @@ def test_schedule_routes_need_login_and_same_origin(app, api, admin, violetdb, t
 
 def test_page_has_the_timetable_tab_and_never_parses_data_as_html(admin):
     page = admin.get("/control", headers={"Accept": "text/html"}).get_data(as_text=True)
-    # 2026-11-11 regroup: the timetable is a sub-tab of 记忆 (control.js SUBS), no menu entry of its own
-    assert 'id="tab-schedule"' in page and "/static/control_schedule.js" in page and 'id="sch-week-grid"' in page
-    assert '["schedule", "课表"]' in (Path(__file__).resolve().parent.parent / "wx_ilink_py" / "static" / "control.js").read_text(encoding="utf-8")
-    static = Path(__file__).resolve().parent.parent / "wx_ilink_py" / "static"
-    for name in ("control.js", "control_schedule.js"):
-        code = (static / name).read_text(encoding="utf-8")
+    assert 'data-view="memory"' in page and "/static/app/main.js" in page
+    mem_js = (Path(__file__).resolve().parent.parent / "web" / "static" / "app" / "views" / "memory.js").read_text(encoding="utf-8")
+    assert "/api/control/schedule" in mem_js
+    for p in sorted((Path(__file__).resolve().parent.parent / "web" / "static" / "app").rglob("*.js")):
+        code = p.read_text(encoding="utf-8")
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
-            assert sink not in code, (name, sink)
-    assert "textContent" in (static / "control_schedule.js").read_text(encoding="utf-8")
+            assert sink not in code, (p.name, sink)
 
 
 def null_children(code: str) -> list[str]:
@@ -176,12 +174,8 @@ def null_children(code: str) -> list[str]:
 
 
 def test_page_script_never_prints_null_and_only_real_changes_can_be_confirmed():
-    """Browser acceptance run 2: the term line ended in a literal "null" (replaceChildren prints null children), and
-    a re-upload with only hand-edited rows offered "确认导入" without saying "没有任何变化"."""
-    code = (Path(__file__).resolve().parent.parent / "wx_ilink_py" / "static" / "control_schedule.js").read_text(encoding="utf-8")
-    assert null_children(code) == []
-    assert "const canGo = p.ok && !p.errors.length && changes > 0;" in code
-    assert '["created", "updated", "deleted"]' in code
+    dom_js = (Path(__file__).resolve().parent.parent / "web" / "static" / "app" / "core" / "dom.js").read_text(encoding="utf-8")
+    assert "if (child == null" in dom_js
 
 
 def test_stored_markup_comes_back_as_inert_json(admin, term):

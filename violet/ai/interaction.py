@@ -12,7 +12,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ai.conversation_state import ASK_ABOUT_VIOLET_RE
-from ai.onboarding import DISTRESS_RE, QUESTION_RE
+
+DISTRESS_RE = re.compile(r"(难过|伤心|委屈|崩溃|压力|焦虑|烦死|好烦|受不了|累死|好累|失眠|吵架|分手|被骂|批评|失败|生病|发烧|住院|去世|走了|不想活|痛哭|哭了)")
+QUESTION_RE = re.compile(r"([?？]\s*$|^(?:怎么|为什么|啥|什么|哪个|哪里|几点|多少|能不能|可以|是不是|有没有)|[吗呢嘛][～~。!！…]*\s*$)")
 
 # The user hands the asking over to Violet.
 INVITE_RE = re.compile(r"(有什么想问|有啥想问|想问我什么|想问我啥|你问吧|问我吧|你可以问|随便问|想知道我什么|想了解我什么|你想知道什么)")
