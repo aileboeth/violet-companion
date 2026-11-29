@@ -3,8 +3,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from dotenv import load_dotenv
 from ai.settings import ENV_PATH, env_float, env_int, env_str, setup_logging
 
+load_dotenv(ENV_PATH)
 setup_logging()
 
 from wx_ilink_py import ILinkClient, create_app
@@ -19,7 +21,6 @@ from violet_runtime import (
     is_incomplete as _is_incomplete,  # noqa: F401  (kept for backward compatibility)
 )
 from threading import Event, Thread
-from dotenv import load_dotenv
 import atexit
 import ipaddress
 import logging

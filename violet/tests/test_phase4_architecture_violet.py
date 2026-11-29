@@ -145,3 +145,42 @@ def test_legacy_table_stats_and_backed_up_cleanup_via_api(env_guard, tmp_path):
         assert any(m["content"] == "重要聊天记录不能丢" for m in msgs)
     finally:
         iso_db.close()
+
+
+def test_env_file_loaded_before_violetdb_and_logging(tmp_path):
+    """Under systemd, only VIOLET_ENV_FILE is passed in the environment; importing ai.chat must load it
+    BEFORE opening VioletDatabase so VIOLET_DB_PATH points into data/, never read-only app/violet.db."""
+    import os
+    import subprocess
+    import sys
+
+    data_dir = tmp_path / "data"
+    log_dir = tmp_path / "logs"
+    data_dir.mkdir()
+    log_dir.mkdir()
+    db_file = data_dir / "violet.db"
+    log_file = log_dir / "main.log"
+    env_file = tmp_path / "violet.env"
+    env_file.write_text(
+        f"VIOLET_DATA_DIR={data_dir}\n"
+        f"VIOLET_DB_PATH={db_file}\n"
+        f"VIOLET_LOG_FILE={log_file}\n",
+        encoding="utf-8",
+    )
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("VIOLET_")}
+    clean_env["VIOLET_ENV_FILE"] = str(env_file)
+    violet_root = Path(__file__).resolve().parents[1]
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import ai.chat as c; from pathlib import Path; print(Path(c.violetdb.db_path).resolve()); c.violetdb.close()",
+        ],
+        cwd=str(violet_root),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert Path(res.stdout.strip()) == db_file.resolve()
+    assert db_file.is_file()

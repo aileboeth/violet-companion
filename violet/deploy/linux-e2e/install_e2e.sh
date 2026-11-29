@@ -36,7 +36,7 @@ pass "release built and served"
 # 2. the one command
 OUT="$(curl -fsSL "http://127.0.0.1:$PORT_HTTP/install.sh" | bash -s -- --root "$ROOT" --service "$SERVICE" \
        --update-feed "http://127.0.0.1:$PORT_HTTP/release.json" --json)" || {
-  printf '%s\n' "$OUT"; tail -n 40 "$ROOT/logs/main.log" 2>/dev/null || true; fail "install command"; }
+  printf '%s\n' "$OUT"; tail -n 40 "$ROOT/logs/main.log" 2>/dev/null || true; journalctl -u violet -n 30 --no-pager 2>/dev/null || true; fail "install command"; }
 echo "$OUT" | json 'd["core_ok"]' | grep -q True || fail "core service not healthy"
 PORT="$(echo "$OUT" | json 'd["port"]')"
 SCHEME="$(echo "$OUT" | json 'd["urls"][0].split(":")[0]')"

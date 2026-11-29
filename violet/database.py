@@ -55,6 +55,14 @@ class VioletDatabase(SchemaMixin, MessageStoreMixin, MemoryStoreMixin, Proactive
     def __init__(self, db_path: str | Path | None = None, initialize: bool = True):
         project_root = Path(__file__).resolve().parent
         env_path = os.environ.get("VIOLET_DB_PATH", "").strip()
+        if not db_path and not env_path and os.environ.get("VIOLET_ENV_FILE", "").strip():
+            try:
+                from dotenv import load_dotenv
+                from ai.settings import ENV_PATH
+                load_dotenv(ENV_PATH)
+                env_path = os.environ.get("VIOLET_DB_PATH", "").strip()
+            except Exception:
+                pass
         if db_path:
             self.db_path = Path(db_path)
         elif env_path:

@@ -14,12 +14,13 @@ from ai.chat_output import NO_REPLY_TOKEN, normalize_chat_output, strip_images
 from ai.conversation_state import TopicTracker
 from ai.memory_model import EVENT_KINDS, KIND_LABELS, PROGRESS_LABELS, event_time_label, is_date_only, touches_topic
 
-violetdb = VioletDatabase()
-logger = logging.getLogger("violet.pipeline")
-
 # Load .env from project root (same directory as main.py); VIOLET_ENV_FILE overrides.
+# Must run BEFORE VioletDatabase() so VIOLET_DB_PATH is populated under systemd (which only passes VIOLET_ENV_FILE).
 _ENV_PATH = ENV_PATH
 load_dotenv(_ENV_PATH)
+
+violetdb = VioletDatabase()
+logger = logging.getLogger("violet.pipeline")
 
 
 # ---------------------------------------------------------------------------
