@@ -472,13 +472,13 @@ html[data-theme="light"] .v-card-featured::after { opacity: 0.24; }
   overflow-x: auto; white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto;
 }
 .v-screen-stage {
-  position: relative; display: inline-block; max-width: 100%; border-radius: 14px;
+  position: relative; display: inline-block; width: fit-content; max-width: 100%; border-radius: 14px;
   overflow: hidden; border: 1px solid var(--v-border-strong); background: #0d0d14;
   line-height: 0; align-self: flex-start;
 }
 .v-screen-img {
-  width: auto; max-width: min(100%, 760px); max-height: 640px; height: auto;
-  cursor: pointer; display: block; user-select: none; -webkit-user-drag: none;
+  width: auto; max-width: 100%; height: auto;
+  cursor: default; display: block; user-select: none; -webkit-user-drag: none;
 }
 .v-screen-pulse {
   position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px;

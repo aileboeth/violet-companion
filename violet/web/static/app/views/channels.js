@@ -323,13 +323,12 @@ function renderQQScreen(host, { initialLoggedIn = false, onLoggedIn = null } = {
   clear(host);
   let stopped = false;
   let isLoggedIn = Boolean(initialLoggedIn);
-  // When already logged in, default to full desktop & manual refresh so clicking menus never shifts layout or jumps page
-  let fullDesktop = isLoggedIn;
+  // Always crop tightly to the QQ window by default (e.g. 984x664 instead of 1920x1080 black void)
+  let fullDesktop = false;
   let autoPoll = !isLoggedIn;
   let loading = false;
   let shotMeta = null;
   let pollTimer = null;
-  let lockedMinH = 0;
   const pendingTimers = new Set();
 
   const schedule = (fn, ms) => {
@@ -371,11 +370,6 @@ function renderQQScreen(host, { initialLoggedIn = false, onLoggedIn = null } = {
         shotMeta = shot;
         img.src = shot.image;
         img.hidden = false;
-        const estH = Math.min(Number(shot.height || 0), 640);
-        if (estH > lockedMinH) {
-          lockedMinH = estH;
-          stage.style.minHeight = `${lockedMinH}px`;
-        }
         statusEl.textContent = tr("支持左键点击与右键菜单，点击后自动同步一次画面");
       } else {
         statusEl.textContent = tr("暂时无法读取 QQ 画面");
@@ -406,16 +400,17 @@ function renderQQScreen(host, { initialLoggedIn = false, onLoggedIn = null } = {
   const sendClick = async (ev, button = "left") => {
     if (!shotMeta) return;
     const r = img.getBoundingClientRect();
-    const cw = img.clientWidth || r.width || 1;
-    const ch = img.clientHeight || r.height || 1;
-    const relX = Number.isFinite(ev.offsetX) ? ev.offsetX : (ev.clientX - r.left);
-    const relY = Number.isFinite(ev.offsetY) ? ev.offsetY : (ev.clientY - r.top);
-    const normX = Math.max(0, Math.min(1, relX / cw));
-    const normY = Math.max(0, Math.min(1, relY / ch));
+    const rw = r.width || 1;
+    const rh = r.height || 1;
+    const pxX = Math.max(0, Math.min(rw, ev.clientX - r.left));
+    const pxY = Math.max(0, Math.min(rh, ev.clientY - r.top));
+    const normX = pxX / rw;
+    const normY = pxY / rh;
 
+    // Position click ripple using exact pixels relative to img (identical to shrink-wrapped stage)
     const pulse = el("span", {
       className: "v-screen-pulse",
-      style: { left: `${Math.round(normX * 1000) / 10}%`, top: `${Math.round(normY * 1000) / 10}%` },
+      style: { left: `${Math.round(pxX)}px`, top: `${Math.round(pxY)}px` },
     });
     stage.appendChild(pulse);
     schedule(() => pulse.remove(), 600);
@@ -423,15 +418,15 @@ function renderQQScreen(host, { initialLoggedIn = false, onLoggedIn = null } = {
     // vnc.screenshot() returns cropped box origin in `x` / `y` (not offset_x / offset_y)
     const ox = Number(shotMeta.x != null ? shotMeta.x : (shotMeta.offset_x || 0));
     const oy = Number(shotMeta.y != null ? shotMeta.y : (shotMeta.offset_y || 0));
-    const w = Number(shotMeta.width || img.naturalWidth || cw);
-    const h = Number(shotMeta.height || img.naturalHeight || ch);
+    const w = Number(shotMeta.width || img.naturalWidth || rw);
+    const h = Number(shotMeta.height || img.naturalHeight || rh);
     const x = Math.round(ox + normX * w);
     const y = Math.round(oy + normY * h);
 
     statusEl.textContent = tr("已点击 ({0}, {1})，正在同步画面…", x, y);
     try {
       await post("/api/control/qq/click", { x, y, button });
-      schedule(() => loadShot(true), 600);
+      schedule(() => loadShot(true), 650);
       if (!isLoggedIn) {
         schedule(() => loadShot(true), 1800);
       }
@@ -463,13 +458,11 @@ function renderQQScreen(host, { initialLoggedIn = false, onLoggedIn = null } = {
       className: "v-btn v-btn-ghost v-btn-sm",
       onClick: () => {
         fullDesktop = !fullDesktop;
-        lockedMinH = 0;
-        stage.style.minHeight = "";
         fullBtn.textContent = fullDesktop ? tr("仅看 QQ 窗口") : tr("显示完整桌面");
         loadShot(false);
       },
     },
-    fullDesktop ? tr("仅看 QQ 窗口") : tr("显示完整桌面"),
+    tr("显示完整桌面"),
   );
   const autoBtn = el(
     "button",
