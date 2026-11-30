@@ -81,6 +81,8 @@ def test_control_ui_v2_bugfix_contracts():
     assert "wechatMerged" in channels
     assert 'get(`/api/control/qq/screen' in channels
     assert "shotMeta.x" in channels and "shotMeta.y" in channels
+    assert "reloadChannels" not in channels  # never tear down Channels page while QQ screen is open
+    assert "contextmenu" in channels
 
     memory = (APP_JS_DIR / "views" / "memory.js").read_text(encoding="utf-8")
     assert "downloadFile" in memory

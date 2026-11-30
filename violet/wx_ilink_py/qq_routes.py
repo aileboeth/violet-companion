@@ -119,11 +119,17 @@ def register_qq_routes(app: Flask, violetdb, runtime) -> None:
             return bad("点击位置不对")
         if not (0 <= x < 10000 and 0 <= y < 10000):
             return bad("点击位置不对")
+        button = str(body.get("button") or "left").strip().lower()
+        if button not in ("left", "right", "double"):
+            return bad("不支持的点击按键")
         try:
-            vnc.click(int(info["vnc_port"]), str(info.get("vnc_password") or ""), x, y)
+            if button == "left":
+                vnc.click(int(info["vnc_port"]), str(info.get("vnc_password") or ""), x, y)
+            else:
+                vnc.click(int(info["vnc_port"]), str(info.get("vnc_password") or ""), x, y, button=button)
         except vnc.VNCError as exc:
             return bad(str(exc), 503)
-        return ok({"clicked": [x, y]})
+        return ok({"clicked": [x, y], "button": button})
 
     @app.post("/api/control/qq/<action>")
     def control_qq_action(action: str):

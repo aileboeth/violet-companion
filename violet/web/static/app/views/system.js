@@ -396,12 +396,55 @@ async function renderMaintenance(host, reload) {
     tr("对话翻篇"),
   );
 
+  const clearHistoryBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-danger v-btn-sm",
+      onClick: async () => {
+        if (!window.confirm(tr("确定清空当前人设的全部聊天记录吗？系统会先自动归档备份，不影响渠道与登录态。"))) return;
+        clearHistoryBtn.disabled = true;
+        try {
+          await post("/api/control/reset", { history: true, confirm: true });
+          toast(tr("已清空聊天记录（已自动归档备份）"), "ok");
+        } catch (err) {
+          toast(err.message, "err");
+        } finally {
+          clearHistoryBtn.disabled = false;
+        }
+      },
+    },
+    tr("清空聊天记录"),
+  );
+
+  const clearMemoryBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-danger v-btn-sm",
+      onClick: async () => {
+        if (!window.confirm(tr("确定清空当前人设的全部记忆吗？系统会先自动归档备份。"))) return;
+        clearMemoryBtn.disabled = true;
+        try {
+          await post("/api/control/reset", { memory: true, confirm: true });
+          toast(tr("已清空记忆（已自动归档备份）"), "ok");
+        } catch (err) {
+          toast(err.message, "err");
+        } finally {
+          clearMemoryBtn.disabled = false;
+        }
+      },
+    },
+    tr("清空记忆"),
+  );
+
   const resetCfgBtn = el(
     "button",
     {
       type: "button",
       className: "v-btn v-btn-danger v-btn-sm",
       onClick: async () => {
+        if (!window.confirm(tr("确定将后台配置重置为默认吗？（模型服务与密钥会保留）"))) return;
         await post("/api/control/reset", { config: true, confirm: true });
         toast(tr("已重置配置为默认（保留模型与密钥）"), "ok");
       },
@@ -422,8 +465,8 @@ async function renderMaintenance(host, reload) {
       el(
         "div",
         { className: "v-card", dataset: { tilt: "1" } },
-        el("div", { className: "v-card-head" }, el("div", null, el("h3", { className: "v-card-title" }, tr("翻篇与配置重置")), el("p", { className: "v-card-sub" }, tr("安全维护操作，重要数据会先归档备份")))),
-        el("div", { className: "v-card-foot" }, cutBtn, resetCfgBtn),
+        el("div", { className: "v-card-head" }, el("div", null, el("h3", { className: "v-card-title" }, tr("翻篇与清空重置")), el("p", { className: "v-card-sub" }, tr("安全维护操作，清空聊天或记忆前均会自动归档备份")))),
+        el("div", { className: "v-card-foot" }, cutBtn, clearHistoryBtn, clearMemoryBtn, resetCfgBtn),
       ),
     ),
   );

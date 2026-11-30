@@ -247,6 +247,15 @@ function buildQQHeroCard(qq, reload) {
       tr(label),
     );
 
+  const statusBadge = badge(loggedIn ? tr("QQ 已在线") : installed ? tr("等待登录") : tr("未安装"), loggedIn ? "ok" : "warn");
+  const subEl = el(
+    "p",
+    { className: "v-card-sub" },
+    loggedIn && accountText
+      ? tr("已登录账号：{0} · 底层复用 OneBot 协议（napcat 标识）", accountText)
+      : tr("个人 1v1 陪伴主渠道，支持文字、图片、语音转写与表情包收发"),
+  );
+
   let stopScreen = null;
   const screenBtn = el(
     "button",
@@ -257,7 +266,20 @@ function buildQQHeroCard(qq, reload) {
         screenWrap.hidden = !screenWrap.hidden;
         if (!screenWrap.hidden) {
           if (stopScreen) stopScreen();
-          stopScreen = renderQQScreen(screenWrap, reload);
+          stopScreen = renderQQScreen(screenWrap, {
+            initialLoggedIn: loggedIn,
+            onLoggedIn: (loginInfo) => {
+              statusBadge.className = "v-badge v-badge-ok";
+              clear(statusBadge);
+              statusBadge.append(el("span", { className: "v-dot" }), tr("QQ 已在线"));
+              const acct = loginInfo && loginInfo.nick
+                ? `${loginInfo.nick}${loginInfo.uin ? ` (${loginInfo.uin})` : ""}`
+                : ((loginInfo && loginInfo.uin) || "");
+              if (acct) {
+                subEl.textContent = tr("已登录账号：{0} · 底层复用 OneBot 协议（napcat 标识）", acct);
+              }
+            },
+          });
         } else if (stopScreen) {
           stopScreen();
           stopScreen = null;
@@ -280,16 +302,10 @@ function buildQQHeroCard(qq, reload) {
           "div",
           { className: "v-row" },
           badge(tr("主推渠道"), "accent"),
-          badge(loggedIn ? tr("QQ 已在线") : installed ? tr("等待登录") : tr("未安装"), loggedIn ? "ok" : "warn"),
+          statusBadge,
         ),
         el("h2", { style: { margin: "4px 0 0", fontSize: "20px" } }, "QQ (SnowLuma)"),
-        el(
-          "p",
-          { className: "v-card-sub" },
-          loggedIn && accountText
-            ? tr("已登录账号：{0} · 底层复用 OneBot 协议（napcat 标识）", accountText)
-            : tr("个人 1v1 陪伴主渠道，支持文字、图片、语音转写与表情包收发"),
-        ),
+        subEl,
       ),
       el(
         "div",
@@ -303,14 +319,17 @@ function buildQQHeroCard(qq, reload) {
   );
 }
 
-function renderQQScreen(host, reloadChannels) {
+function renderQQScreen(host, { initialLoggedIn = false, onLoggedIn = null } = {}) {
   clear(host);
   let stopped = false;
-  let fullDesktop = false;
-  let autoPoll = true;
+  let isLoggedIn = Boolean(initialLoggedIn);
+  // When already logged in, default to full desktop & manual refresh so clicking menus never shifts layout or jumps page
+  let fullDesktop = isLoggedIn;
+  let autoPoll = !isLoggedIn;
   let loading = false;
   let shotMeta = null;
   let pollTimer = null;
+  let lockedMinH = 0;
   const pendingTimers = new Set();
 
   const schedule = (fn, ms) => {
@@ -352,7 +371,12 @@ function renderQQScreen(host, reloadChannels) {
         shotMeta = shot;
         img.src = shot.image;
         img.hidden = false;
-        statusEl.textContent = tr("直接点击画面中的按钮即可远程操作（如“刷新”二维码）");
+        const estH = Math.min(Number(shot.height || 0), 640);
+        if (estH > lockedMinH) {
+          lockedMinH = estH;
+          stage.style.minHeight = `${lockedMinH}px`;
+        }
+        statusEl.textContent = tr("支持左键点击与右键菜单，点击后自动同步一次画面");
       } else {
         statusEl.textContent = tr("暂时无法读取 QQ 画面");
       }
@@ -364,20 +388,22 @@ function renderQQScreen(host, reloadChannels) {
   };
 
   const checkLoggedIn = async () => {
-    if (stopped || !host.isConnected || host.hidden) return;
+    if (stopped || isLoggedIn || !host.isConnected || host.hidden) return;
     try {
       const qqNow = await get("/api/control/qq").catch(() => null);
       if (qqNow && qqNow.login && qqNow.login.logged_in) {
-        cleanup();
+        isLoggedIn = true;
+        autoPoll = false;
+        autoBtn.textContent = tr("自动刷新：关");
         toast(tr("QQ 已登录成功"), "ok");
-        if (typeof reloadChannels === "function") reloadChannels();
+        if (typeof onLoggedIn === "function") onLoggedIn(qqNow.login);
       }
     } catch {
       // ignore transient poll error
     }
   };
 
-  img.addEventListener("click", async (ev) => {
+  const sendClick = async (ev, button = "left") => {
     if (!shotMeta) return;
     const r = img.getBoundingClientRect();
     const cw = img.clientWidth || r.width || 1;
@@ -387,7 +413,6 @@ function renderQQScreen(host, reloadChannels) {
     const normX = Math.max(0, Math.min(1, relX / cw));
     const normY = Math.max(0, Math.min(1, relY / ch));
 
-    // Visual click feedback pulse at exact clicked point
     const pulse = el("span", {
       className: "v-screen-pulse",
       style: { left: `${Math.round(normX * 1000) / 10}%`, top: `${Math.round(normY * 1000) / 10}%` },
@@ -405,13 +430,21 @@ function renderQQScreen(host, reloadChannels) {
 
     statusEl.textContent = tr("已点击 ({0}, {1})，正在同步画面…", x, y);
     try {
-      await post("/api/control/qq/click", { x, y });
-      schedule(() => loadShot(true), 550);
-      schedule(() => loadShot(true), 1800);
+      await post("/api/control/qq/click", { x, y, button });
+      schedule(() => loadShot(true), 600);
+      if (!isLoggedIn) {
+        schedule(() => loadShot(true), 1800);
+      }
     } catch (err) {
       toast(err.message, "err");
       statusEl.textContent = err.message;
     }
+  };
+
+  img.addEventListener("click", (ev) => sendClick(ev, "left"));
+  img.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    sendClick(ev, "right");
   });
 
   const refreshBtn = el(
@@ -430,11 +463,13 @@ function renderQQScreen(host, reloadChannels) {
       className: "v-btn v-btn-ghost v-btn-sm",
       onClick: () => {
         fullDesktop = !fullDesktop;
+        lockedMinH = 0;
+        stage.style.minHeight = "";
         fullBtn.textContent = fullDesktop ? tr("仅看 QQ 窗口") : tr("显示完整桌面");
         loadShot(false);
       },
     },
-    tr("显示完整桌面"),
+    fullDesktop ? tr("仅看 QQ 窗口") : tr("显示完整桌面"),
   );
   const autoBtn = el(
     "button",
@@ -446,7 +481,7 @@ function renderQQScreen(host, reloadChannels) {
         autoBtn.textContent = autoPoll ? tr("自动刷新：开") : tr("自动刷新：关");
       },
     },
-    tr("自动刷新：开"),
+    autoPoll ? tr("自动刷新：开") : tr("自动刷新：关"),
   );
 
   host.append(el("div", { className: "v-col" }, el("div", { className: "v-row" }, refreshBtn, fullBtn, autoBtn, statusEl), stage));
@@ -460,7 +495,7 @@ function renderQQScreen(host, reloadChannels) {
       loadShot(true);
       checkLoggedIn();
     }
-  }, 3200);
+  }, 4000);
   return cleanup;
 }
 

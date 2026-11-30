@@ -505,14 +505,36 @@ async function renderHistoryAndImport(host, reload) {
   };
   await loadMsgs();
 
+  const clearHistBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-danger v-btn-sm",
+      onClick: async () => {
+        if (!window.confirm(tr("确定清空当前人设的全部聊天记录吗？系统会先自动归档备份，不影响渠道与登录态。"))) return;
+        clearHistBtn.disabled = true;
+        try {
+          await post("/api/control/reset", { history: true, confirm: true });
+          toast(tr("已清空聊天记录（已自动归档备份）"), "ok");
+          reload();
+        } catch (err) {
+          toast(err.message, "err");
+        } finally {
+          clearHistBtn.disabled = false;
+        }
+      },
+    },
+    tr("清空聊天记录"),
+  );
+
   const historyCard = el(
     "div",
     { className: "v-card" },
     el(
       "div",
       { className: "v-card-head" },
-      el("div", null, el("h3", { className: "v-card-title" }, tr("聊天记录（只读）")), el("p", { className: "v-card-sub" }, tr("完整留存对话上下文，支持按词检索"))),
-      el("div", { className: "v-row" }, qIn, el("button", { type: "button", className: "v-btn v-btn-soft v-btn-sm", onClick: () => loadMsgs(qIn.value.trim()) }, tr("检索"))),
+      el("div", null, el("h3", { className: "v-card-title" }, tr("聊天记录")), el("p", { className: "v-card-sub" }, tr("完整留存对话上下文，支持按词检索或归档后清空"))),
+      el("div", { className: "v-row" }, qIn, el("button", { type: "button", className: "v-btn v-btn-soft v-btn-sm", onClick: () => loadMsgs(qIn.value.trim()) }, tr("检索")), clearHistBtn),
     ),
     feed,
   );

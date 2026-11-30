@@ -157,9 +157,11 @@ class Session:
                 raise VNCError(f"VNC 发来了不认识的消息 {kind}")
         return bytes(pixels)
 
-    def click(self, x: int, y: int) -> None:
+    def click(self, x: int, y: int, button: str = "left") -> None:
         x, y = max(0, min(int(x), self.width - 1)), max(0, min(int(y), self.height - 1))
-        for mask in (0, 1, 0):                                          # move there, press, release
+        press_mask = 4 if button == "right" else 1
+        seq = (0, 1, 0, 1, 0) if button == "double" else (0, press_mask, 0)
+        for mask in seq:                                                # move there, press, release
             self.sock.sendall(struct.pack(">BBHH", 5, mask, x, y))
             time.sleep(0.05)
 
@@ -255,9 +257,10 @@ def screenshot(port: int, password: str, timeout: float = 8.0, session_factory=S
             "height": box[3] - box[1], "screen_width": width, "screen_height": height}
 
 
-def click(port: int, password: str, x: int, y: int, timeout: float = 5.0, session_factory=Session) -> None:
+def click(port: int, password: str, x: int, y: int, timeout: float = 5.0, session_factory=Session,
+          button: str = "left") -> None:
     try:
         with session_factory(port, password, timeout=timeout) as s:
-            s.click(x, y)
+            s.click(x, y, button=button)
     except OSError as exc:
         raise VNCError(f"连不上 QQ 窗口（{exc.__class__.__name__}）") from None

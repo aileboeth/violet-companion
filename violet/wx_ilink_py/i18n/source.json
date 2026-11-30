@@ -384,6 +384,9 @@
 "wx_ilink_py/phone_mcp_routes.py",
 "wx_ilink_py/qq_routes.py"
 ],
+"不支持的点击按键": [
+"wx_ilink_py/qq_routes.py"
+],
 "不是 Excel（.xls）文件": [
 "ai/schedule/school_xls.py"
 ],
@@ -1299,7 +1302,7 @@
 "安全入口要 6–64 个字符，只能有字母、数字、_ 和 -，也不能是程序自己用的路径": [
 "wx_ilink_py/auth.py"
 ],
-"安全维护操作，重要数据会先归档备份": [
+"安全维护操作，清空聊天或记忆前均会自动归档备份": [
 "app/views/system.js"
 ],
 "安装时随机生成的密码（可以一直用）": [
@@ -1311,7 +1314,7 @@
 "完全沉浸（默认）": [
 "ai/control_config.py"
 ],
-"完整留存对话上下文，支持按词检索": [
+"完整留存对话上下文，支持按词检索或归档后清空": [
 "app/views/memory.js"
 ],
 "完整设定提示词": [
@@ -1593,6 +1596,13 @@
 ],
 "已添加档案事实": [
 "app/views/memory.js"
+],
+"已清空聊天记录（已自动归档备份）": [
+"app/views/memory.js",
+"app/views/system.js"
+],
+"已清空记忆（已自动归档备份）": [
+"app/views/system.js"
 ],
 "已清除偏好": [
 "app/views/memory.js"
@@ -2002,6 +2012,9 @@
 ],
 "支持动图多帧语义识别；点击任意表情自定义含义、AI 重识或启停": [
 "app/views/media.js"
+],
+"支持左键点击与右键菜单，点击后自动同步一次画面": [
+"app/views/channels.js"
 ],
 "支持查看修订历史、直接纠正或彻底遗忘": [
 "app/views/memory.js"
@@ -2715,6 +2728,13 @@
 "清空当前记忆（会先归档备份）": [
 "app/views/persona.js"
 ],
+"清空聊天记录": [
+"app/views/memory.js",
+"app/views/system.js"
+],
+"清空记忆": [
+"app/views/system.js"
+],
 "清除所有配置（恢复默认）": [
 "ai/control_config.py"
 ],
@@ -2929,9 +2949,6 @@
 "登录画面": [
 "app/views/channels.js"
 ],
-"直接点击画面中的按钮即可远程操作（如“刷新”二维码）": [
-"app/views/channels.js"
-],
 "直接粘贴你的整段角色设定提示词…": [
 "app/views/persona.js"
 ],
@@ -2946,6 +2963,16 @@
 ],
 "研讨": [
 "ai/schedule/importer.py"
+],
+"确定将后台配置重置为默认吗？（模型服务与密钥会保留）": [
+"app/views/system.js"
+],
+"确定清空当前人设的全部聊天记录吗？系统会先自动归档备份，不影响渠道与登录态。": [
+"app/views/memory.js",
+"app/views/system.js"
+],
+"确定清空当前人设的全部记忆吗？系统会先自动归档备份。": [
+"app/views/system.js"
 ],
 "确认导入": [
 "app/views/memory.js"
@@ -3095,7 +3122,7 @@
 "群里收藏的": [
 "ai/stickers.py"
 ],
-"翻篇与配置重置": [
+"翻篇与清空重置": [
 "app/views/system.js"
 ],
 "翻篇的范围要是 all / owner / social": [
@@ -3137,10 +3164,10 @@
 "聊天渠道未连接：{0}（{1}": [
 "ai/diagnostics.py"
 ],
-"聊天记录与导入": [
+"聊天记录": [
 "app/views/memory.js"
 ],
-"聊天记录（只读）": [
+"聊天记录与导入": [
 "app/views/memory.js"
 ],
 "联网搜索：改用必应直连": [
