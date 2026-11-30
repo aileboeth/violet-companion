@@ -4,7 +4,7 @@
  * Assets Gallery with Shared Element Lightbox).
  */
 
-import { api, del, get, post, put } from "../core/api.js";
+import { del, get, post, put } from "../core/api.js";
 import { badge, clear, el, emptyState } from "../core/dom.js";
 import { tr } from "../core/i18n.js";
 import { setViewHeader, toast } from "../core/store.js";
@@ -15,9 +15,42 @@ import { attachTiltCards } from "../motion/tilt.js";
 
 let activeSub = "stickers";
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error(tr("读取图片文件失败")));
+    reader.readAsDataURL(file);
+  });
+}
+
 export async function renderMedia(root) {
   setViewHeader("表情与画图");
   clear(root);
+
+  let renderSeq = 0;
+  const host = el("div", { className: "v-col" });
+  const tabBtns = {};
+
+  const loadSub = async () => {
+    const seq = ++renderSeq;
+    for (const [k, b] of Object.entries(tabBtns)) {
+      b.classList.toggle("is-active", k === activeSub);
+    }
+    const staging = el("div", { className: "v-col" });
+    if (activeSub === "stickers") {
+      await renderStickers(staging);
+    } else {
+      await renderImages(staging);
+    }
+    if (seq !== renderSeq || !root.isConnected) return;
+    clear(host);
+    while (staging.firstChild) {
+      host.appendChild(staging.firstChild);
+    }
+    attachTiltCards(host);
+    applyCascade(host, { selector: ".v-card, .v-media-card", stepMs: 26 });
+  };
 
   const tabs = el(
     "div",
@@ -25,32 +58,27 @@ export async function renderMedia(root) {
     ...[
       ["stickers", "表情包收藏"],
       ["images", "画图与识图"],
-    ].map(([k, label]) =>
-      el(
+    ].map(([k, label]) => {
+      const btn = el(
         "button",
         {
           type: "button",
           className: `v-tab ${activeSub === k ? "is-active" : ""}`,
           onClick: () => {
+            if (activeSub === k) return;
             activeSub = k;
-            renderMedia(root);
+            loadSub();
           },
         },
         tr(label),
-      ),
-    ),
+      );
+      tabBtns[k] = btn;
+      return btn;
+    }),
   );
 
-  const host = el("div", { className: "v-col" });
   root.append(tabs, host);
-
-  if (activeSub === "stickers") {
-    await renderStickers(host);
-  } else {
-    await renderImages(host);
-  }
-  attachTiltCards(host);
-  applyCascade(host, { selector: ".v-card, .v-media-card", stepMs: 26 });
+  await loadSub();
 }
 
 async function renderStickers(host) {
@@ -76,9 +104,8 @@ async function renderStickers(host) {
         }
         uploadBtn.disabled = true;
         try {
-          const fd = new FormData();
-          fd.append("file", fileIn.files[0]);
-          await api("/api/control/stickers", { method: "POST", body: fd });
+          const dataUrl = await readFileAsDataUrl(fileIn.files[0]);
+          await post("/api/control/stickers", { data: dataUrl });
           toast(tr("表情包已上传"), "ok");
           renderStickers(clear(host));
         } catch (err) {
@@ -96,18 +123,39 @@ async function renderStickers(host) {
       type: "button",
       className: "v-btn v-btn-soft v-btn-sm",
       onClick: async () => {
+        qqSyncBtn.disabled = true;
         try {
           await post("/api/control/stickers/import-qq", {});
           toast(tr("已触发 QQ 表情同步"), "ok");
           renderStickers(clear(host));
         } catch (err) {
           toast(err.message, "err");
+        } finally {
+          qqSyncBtn.disabled = false;
         }
       },
     },
     tr("同步 QQ 表情"),
   );
-  const packLink = el("a", { className: "v-btn v-btn-ghost v-btn-sm", href: "/api/control/stickers/pack", download: "violet-stickers.zip" }, tr("导出表情包"));
+  const packBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-ghost v-btn-sm",
+      onClick: async () => {
+        packBtn.disabled = true;
+        try {
+          await post("/api/control/stickers/pack", {});
+          toast(tr("已开始绘制预设表情包，稍后刷新查看"), "ok");
+        } catch (err) {
+          toast(err.message, "err");
+        } finally {
+          packBtn.disabled = false;
+        }
+      },
+    },
+    tr("生成预设表情"),
+  );
 
   host.appendChild(
     el(
@@ -116,8 +164,8 @@ async function renderStickers(host) {
       el(
         "div",
         { className: "v-card-head" },
-        el("div", null, el("h3", { className: "v-card-title" }, tr("表情包库（共 {0} 张）", items.length)), el("p", { className: "v-card-sub" }, tr("支持动图多帧语义识别；点击任意表情在底部抽屉修改含义或启停"))),
-        el("div", { className: "v-row" }, fileIn, uploadBtn, qqSyncBtn, packLink),
+        el("div", null, el("h3", { className: "v-card-title" }, tr("表情包库（共 {0} 张）", items.length)), el("p", { className: "v-card-sub" }, tr("支持动图多帧语义识别；点击任意表情自定义含义、AI 重识或启停"))),
+        el("div", { className: "v-row" }, fileIn, uploadBtn, qqSyncBtn, packBtn),
       ),
       items.length
         ? el(
@@ -143,10 +191,15 @@ async function renderStickers(host) {
 function openStickerSheet(sticker, reload) {
   openBottomSheet({
     title: tr("表情包 #{0}", sticker.id),
-    subtitle: sticker.source || "",
-    initialSnap: "half",
+    subtitle: sticker.source_text || sticker.source || "",
+    initialSnap: "expanded",
     renderBody: (body, { close }) => {
-      const descIn = el("textarea", { className: "v-textarea", value: sticker.description || "", placeholder: tr("准确描述表情包的动作、语气和适用场景…") });
+      const descIn = el("textarea", {
+        className: "v-textarea",
+        style: { minHeight: "104px" },
+        value: sticker.description || "",
+        placeholder: tr("自定义这张表情包的含义、语气与适用场景（例如：无语叹气、开心贴贴、委屈求抱）…"),
+      });
       const enCheck = el("input", { type: "checkbox", checked: Boolean(sticker.enabled) });
       const enSwitch = el("label", { className: "v-switch" }, enCheck, el("span", { className: "v-switch-track" }), el("span", { className: "v-switch-thumb" }));
       const saveBtn = el(
@@ -155,13 +208,42 @@ function openStickerSheet(sticker, reload) {
           type: "button",
           className: "v-btn v-btn-primary v-btn-sm",
           onClick: async () => {
-            await post(`/api/control/stickers/${sticker.id}`, { description: descIn.value.trim(), enabled: enCheck.checked });
-            toast(tr("表情包已更新"), "ok");
-            close();
-            reload();
+            saveBtn.disabled = true;
+            try {
+              await post(`/api/control/stickers/${sticker.id}`, { description: descIn.value.trim(), enabled: enCheck.checked });
+              toast(tr("表情包含义已保存"), "ok");
+              close();
+              reload();
+            } catch (err) {
+              toast(err.message, "err");
+            } finally {
+              saveBtn.disabled = false;
+            }
           },
         },
         tr("保存修改"),
+      );
+      const aiDescBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "v-btn v-btn-soft v-btn-sm",
+          onClick: async () => {
+            aiDescBtn.disabled = true;
+            try {
+              const updated = await post(`/api/control/stickers/${sticker.id}`, { describe: true });
+              if (updated && updated.description) {
+                descIn.value = updated.description;
+              }
+              toast(tr("AI 已重新识别表情含义"), "ok");
+            } catch (err) {
+              toast(err.message, "err");
+            } finally {
+              aiDescBtn.disabled = false;
+            }
+          },
+        },
+        tr("AI 重新识图"),
       );
       const delBtn = el(
         "button",
@@ -188,8 +270,14 @@ function openStickerSheet(sticker, reload) {
             el("img", { src: `/api/control/stickers/${sticker.id}/file`, alt: "", style: { width: "110px", height: "110px", objectFit: "contain", borderRadius: "14px", background: "var(--v-bg-elev)" } }),
             el("div", { className: "v-col", style: { flex: "1" } }, el("div", { className: "v-row-between" }, el("span", { className: "v-label" }, tr("允许聊天时选用")), enSwitch), el("div", { className: "v-help" }, tr("编号：#{0} · 已发 {1} 次", sticker.id, sticker.use_count || 0))),
           ),
-          el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("表情语义说明")), descIn),
-          el("div", { className: "v-row" }, saveBtn, delBtn),
+          el(
+            "div",
+            { className: "v-field" },
+            el("label", { className: "v-label" }, tr("自定义表情包含义")),
+            descIn,
+            el("div", { className: "v-help" }, tr("你可以自由修改这里的含义，Violet 聊天时会直接按你的描述理解并选用这张表情包")),
+          ),
+          el("div", { className: "v-row" }, saveBtn, aiDescBtn, delBtn),
         ),
       );
     },
@@ -254,24 +342,66 @@ async function renderImages(host) {
     tr("测试识图"),
   );
 
-  // Visual profile card
-  const lookText = (vprof && (vprof.appearance_prompt || vprof.description || (vprof.profile && vprof.profile.appearance))) || "";
-  const lookIn = el("textarea", { className: "v-textarea", value: lookText, placeholder: tr("描述角色的外貌特征、发色穿搭，保证自拍/生活照形象一致…") });
+  // Visual profile card (reads structured profile.appearance / wardrobe cleanly — never [object Object])
+  const prof = (vprof && vprof.profile && typeof vprof.profile === "object") ? vprof.profile : {};
+  const appObj = (prof.appearance && typeof prof.appearance === "object") ? prof.appearance : {};
+  const wardrobeObj = (prof.wardrobe && typeof prof.wardrobe === "object") ? prof.wardrobe : {};
+  const fallbackOverall = typeof prof.appearance === "string"
+    ? prof.appearance
+    : (typeof (vprof && vprof.appearance_prompt) === "string" ? vprof.appearance_prompt : "");
+
+  const overallIn = el("input", { className: "v-input", value: appObj.overall || fallbackOverall || "", placeholder: tr("例如：二十岁出头的温柔女生，神情安静自然") });
+  const hairIn = el("input", { className: "v-input", value: appObj.hair || "", placeholder: tr("例如：深色及肩长发，自然微卷") });
+  const faceIn = el("input", { className: "v-input", value: appObj.face || "", placeholder: tr("例如：五官清秀柔和，眉眼安静") });
+  const wardrobeIn = el("input", { className: "v-input", value: wardrobeObj.style || "", placeholder: tr("例如：宽松针织衫、棉质衬衫等日常穿搭") });
+
   const saveLook = el(
     "button",
     {
       type: "button",
-      className: "v-btn v-btn-soft v-btn-sm",
+      className: "v-btn v-btn-primary v-btn-sm",
       onClick: async () => {
+        saveLook.disabled = true;
         try {
-          await put("/api/images/visual-profile", { appearance_prompt: lookIn.value.trim() });
+          const patch = {
+            appearance: {
+              ...appObj,
+              overall: overallIn.value.trim(),
+              hair: hairIn.value.trim(),
+              face: faceIn.value.trim(),
+            },
+            wardrobe: {
+              ...wardrobeObj,
+              style: wardrobeIn.value.trim(),
+            },
+          };
+          await put("/api/images/visual-profile", { patch, note: "control-center" });
           toast(tr("角色外观设定已保存"), "ok");
         } catch (err) {
           toast(err.message, "err");
+        } finally {
+          saveLook.disabled = false;
         }
       },
     },
     tr("保存外观设定"),
+  );
+
+  const genInfoList = el(
+    "div",
+    { className: "v-list" },
+    el(
+      "div",
+      { className: "v-item" },
+      el("div", { className: "v-item-main" }, el("div", { className: "v-item-title" }, tr("画图模型")), el("div", { className: "v-item-meta v-mono" }, gen.model || tr("未配置"))),
+      badge(panel && panel.enabled ? tr("已启用") : tr("未启用"), panel && panel.enabled ? "ok" : ""),
+    ),
+    el(
+      "div",
+      { className: "v-item" },
+      el("div", { className: "v-item-main" }, el("div", { className: "v-item-title" }, tr("识图模型")), el("div", { className: "v-item-meta v-mono" }, vis.model || tr("跟随 Chat"))),
+      badge(vis.model || gen.model ? tr("就绪") : tr("默认"), vis.model ? "ok" : ""),
+    ),
   );
 
   host.appendChild(
@@ -284,16 +414,38 @@ async function renderImages(host) {
         el(
           "div",
           { className: "v-card-head" },
-          el("div", null, el("h3", { className: "v-card-title" }, tr("画图与识图状态")), el("p", { className: "v-card-sub" }, tr("画图模型：{0} · 识图模型：{1}", gen.model || tr("未配置"), vis.model || tr("跟随 Chat")))),
+          el("div", null, el("h3", { className: "v-card-title" }, tr("画图与识图状态")), el("p", { className: "v-card-sub" }, tr("自拍 / 生活照生成与图片/表情包理解能力"))),
           badge(panel && panel.enabled ? tr("画图已启用") : tr("仅识图"), panel && panel.enabled ? "ok" : ""),
         ),
-        el("div", { className: "v-row" }, testGenBtn, testVisBtn),
+        el(
+          "div",
+          { className: "v-card-body" },
+          genInfoList,
+          el("div", { className: "v-card-foot" }, testGenBtn, testVisBtn),
+        ),
       ),
       el(
         "div",
         { className: "v-card", dataset: { tilt: "1" } },
-        el("div", { className: "v-card-head" }, el("h3", { className: "v-card-title" }, tr("角色外观描述"))),
-        el("div", { className: "v-col" }, lookIn, el("div", { className: "v-row" }, saveLook)),
+        el(
+          "div",
+          { className: "v-card-head" },
+          el("div", null, el("h3", { className: "v-card-title" }, tr("角色外观描述")), el("p", { className: "v-card-sub" }, tr("保持自拍与生活照中的人物形象、发色与穿搭一致"))),
+          vprof && vprof.persona ? badge(vprof.persona, "accent") : null,
+        ),
+        el(
+          "div",
+          { className: "v-card-body" },
+          el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("整体形象")), overallIn),
+          el(
+            "div",
+            { className: "v-grid v-grid-2" },
+            el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("发型发色")), hairIn),
+            el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("五官神态")), faceIn),
+          ),
+          el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("穿搭风格")), wardrobeIn),
+          el("div", { className: "v-card-foot" }, saveLook),
+        ),
       ),
     ),
   );

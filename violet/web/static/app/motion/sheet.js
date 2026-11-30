@@ -14,7 +14,7 @@ function rubberBand(overshoot, dimension = 180) {
   return (overshoot * dimension) / (dimension + Math.abs(overshoot));
 }
 
-export function openBottomSheet({ title, subtitle = "", initialSnap = "half", renderBody }) {
+export function openBottomSheet({ title, subtitle = "", initialSnap = "expanded", renderBody }) {
   if (activeSheetCleanup) activeSheetCleanup();
 
   const root = document.getElementById("v-sheet-root");
@@ -48,13 +48,22 @@ export function openBottomSheet({ title, subtitle = "", initialSnap = "half", re
     renderBody(bodyEl, { close: () => close() });
   }
 
-  let sheetHeight = Math.min(window.innerHeight * 0.88, Math.max(360, sheet.scrollHeight || 520));
-  sheet.style.height = `${Math.round(sheetHeight)}px`;
+  const measureHeight = () => {
+    const prevH = sheet.style.height;
+    sheet.style.height = "auto";
+    const natural = sheet.scrollHeight || 480;
+    const h = Math.min(window.innerHeight * 0.88, Math.max(320, natural + 6));
+    sheet.style.height = prevH;
+    return Math.round(h);
+  };
+
+  let sheetHeight = measureHeight();
+  sheet.style.height = `${sheetHeight}px`;
 
   // Anchor offsets (translateY from fully expanded 0px)
   const anchors = {
     expanded: 0,
-    half: Math.round(sheetHeight * 0.36),
+    half: Math.round(sheetHeight * 0.34),
     dismissed: Math.round(sheetHeight + 48),
   };
 
@@ -65,10 +74,12 @@ export function openBottomSheet({ title, subtitle = "", initialSnap = "half", re
   const setY = (y) => {
     curY = y;
     sheet.style.transform = `translate3d(0, ${y.toFixed(1)}px, 0)`;
+    // Keep the bottom of scrollable body reachable even when resting at half snap
+    bodyEl.style.paddingBottom = `${28 + Math.max(0, Math.round(y))}px`;
   };
 
   const snapTo = (anchorName, velocityPxPerSec = 0) => {
-    const targetY = anchors[anchorName] ?? anchors.half;
+    const targetY = anchors[anchorName] ?? anchors.expanded;
     sheet.dataset.snap = anchorName;
     if (stopAnim) stopAnim();
     stopAnim = animateSpring({
@@ -181,7 +192,7 @@ export function openBottomSheet({ title, subtitle = "", initialSnap = "half", re
   setY(anchors.dismissed);
   requestAnimationFrame(() => {
     backdrop.classList.add("is-open");
-    snapTo(initialSnap === "expanded" ? "expanded" : "half", -220);
+    snapTo(initialSnap === "half" ? "half" : "expanded", -220);
   });
 
   activeSheetCleanup = cleanup;

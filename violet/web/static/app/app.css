@@ -156,7 +156,7 @@ html[data-theme="light"] .v-orb { opacity: 0.12; }
 
 /* Grid Helpers */
 .v-grid { display: grid; gap: 16px; }
-.v-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.v-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .v-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .v-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .v-grid-auto { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
@@ -168,10 +168,13 @@ html[data-theme="light"] .v-orb { opacity: 0.12; }
 /* Base Card + Interaction #1 (3D Perspective Tilt + Radial Reflection Sheen) */
 .v-card {
   position: relative; border-radius: var(--v-radius); padding: 20px;
+  display: flex; flex-direction: column;
   background: var(--v-surface); backdrop-filter: blur(18px);
   border: 1px solid var(--v-border); box-shadow: var(--v-shadow-card);
   will-change: transform; transform-style: preserve-3d;
 }
+.v-card-body { display: flex; flex-direction: column; gap: 12px; flex: 1; }
+.v-card-foot { margin-top: auto; padding-top: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .v-card-tilt {
   --sheen-x: 50%;
   --sheen-y: 50%;
@@ -356,7 +359,7 @@ html[data-theme="light"] .v-card-featured::after { opacity: 0.24; }
 }
 
 /* List rows */
-.v-list { display: flex; flex-direction: column; gap: 10px; }
+.v-list { display: flex; flex-direction: column; gap: 10px; flex: 1; }
 .v-item {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
   padding: 13px 15px; border-radius: 14px;
@@ -366,7 +369,8 @@ html[data-theme="light"] .v-card-featured::after { opacity: 0.24; }
 .v-item-title { font-weight: 600; font-size: 13.5px; word-break: break-word; }
 .v-item-meta { font-size: 12px; color: var(--v-ink-2); margin-top: 3px; word-break: break-word; }
 .v-empty {
-  padding: 28px 16px; text-align: center; color: var(--v-ink-3); font-size: 13px;
+  flex: 1; display: flex; align-items: center; justify-content: center; min-height: 112px;
+  padding: 24px 16px; text-align: center; color: var(--v-ink-3); font-size: 13px;
   border: 1px dashed var(--v-border); border-radius: 14px;
 }
 
@@ -400,7 +404,7 @@ html[data-theme="light"] .v-card-featured::after { opacity: 0.24; }
 /* Interaction #5: Elastic Velocity Bottom Sheet */
 .v-sheet-root { position: fixed; inset: 0; z-index: 70; }
 .v-sheet {
-  position: fixed; left: 50%; bottom: 0; width: min(680px, 100vw); max-height: 90vh;
+  position: fixed; left: 50%; bottom: 0; width: min(680px, 100vw); max-height: 88dvh;
   margin-left: calc(min(680px, 100vw) / -2);
   display: flex; flex-direction: column;
   background: var(--v-surface-solid); border: 1px solid var(--v-border-strong);

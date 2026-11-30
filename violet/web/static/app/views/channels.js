@@ -52,12 +52,89 @@ export async function renderChannels(root) {
     tr("添加渠道"),
   );
 
+  const TYPE_LABELS = {
+    napcat: tr("QQ（SnowLuma，兼容标识 napcat）"),
+    wechat_ilink: tr("微信（iLink 可选渠道）"),
+    qqbot: tr("QQ 官方机器人"),
+    telegram: tr("Telegram 机器人"),
+  };
+  const formatState = (raw) => {
+    const s = String(raw || "idle").toLowerCase();
+    if (["running", "connected", "online", "logged_in"].includes(s)) return [tr("已连接"), "ok"];
+    if (s === "needs_login") return [tr("待登录"), "warn"];
+    if (["starting", "connecting"].includes(s)) return [tr("连接中"), "warn"];
+    if (s === "error") return [tr("连接异常"), "danger"];
+    return [tr("未运行"), ""];
+  };
+
   const channels = (chData && chData.channels) || [];
   const chGrid = el("div", { className: "v-grid v-grid-2" });
+  let wechatMerged = false;
+
   if (channels.length) {
     for (const ch of channels) {
       const state = (ch.status && ch.status.state) || "idle";
-      const okState = ["running", "connected", "online", "logged_in"].includes(String(state).toLowerCase());
+      const [stateLabel, stateTone] = formatState(state);
+      const isWechat = ch.type === "wechat_ilink" || ch.id === "wechat";
+      const lastErr = (ch.status && (ch.status.last_error || ch.status.error)) || "";
+
+      const extraBody = [];
+      const extraActions = [];
+      if (isWechat && wx) {
+        wechatMerged = true;
+        if (wx.qr && wx.qr.image) {
+          extraBody.push(el("img", { className: "v-qr-img", src: wx.qr.image, alt: tr("微信登录二维码") }));
+        } else if (wx.enabled === false) {
+          extraBody.push(el("div", { className: "v-help" }, tr("未启用微信客户端（已解耦）")));
+        } else if (wx.account) {
+          extraBody.push(el("div", { className: "v-help" }, tr("已登录账号：{0}", wx.account)));
+        }
+        extraActions.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: "v-btn v-btn-soft v-btn-sm",
+              disabled: wx.enabled === false,
+              onClick: async () => {
+                try {
+                  await post("/api/control/wechat/login", {});
+                  toast(tr("已发起扫码登录"), "ok");
+                  renderChannels(root);
+                } catch (err) {
+                  toast(err.message, "err");
+                }
+              },
+            },
+            tr("扫码登录"),
+          ),
+        );
+        if (wx.logged_in) {
+          extraActions.push(
+            el(
+              "button",
+              {
+                type: "button",
+                className: "v-btn v-btn-danger v-btn-sm",
+                onClick: async () => {
+                  try {
+                    await post("/api/control/wechat/logout", { confirm: true });
+                    toast(tr("已退出微信登录"), "ok");
+                    renderChannels(root);
+                  } catch (err) {
+                    toast(err.message, "err");
+                  }
+                },
+              },
+              tr("退出微信"),
+            ),
+          );
+        }
+      }
+      if (lastErr) {
+        extraBody.push(el("div", { className: "v-help" }, String(lastErr).slice(0, 120)));
+      }
+
       chGrid.appendChild(
         el(
           "div",
@@ -65,36 +142,47 @@ export async function renderChannels(root) {
           el(
             "div",
             { className: "v-card-head" },
-            el("div", null, el("h3", { className: "v-card-title" }, ch.label || ch.id), el("p", { className: "v-card-sub" }, ch.type || "")),
-            badge(state, okState ? "ok" : ""),
+            el(
+              "div",
+              null,
+              el("h3", { className: "v-card-title" }, ch.label || ch.id),
+              el("p", { className: "v-card-sub" }, TYPE_LABELS[ch.type] || ch.type || ""),
+            ),
+            badge(stateLabel, stateTone),
           ),
           el(
             "div",
-            { className: "v-row" },
+            { className: "v-card-body" },
+            ...extraBody,
             el(
-              "button",
-              {
-                type: "button",
-                className: "v-btn v-btn-soft v-btn-sm",
-                onClick: () => openPeersSheet(ch),
-              },
-              tr("主人绑定与配对"),
-            ),
-            el(
-              "button",
-              {
-                type: "button",
-                className: "v-btn v-btn-ghost v-btn-sm",
-                onClick: async () => {
-                  try {
-                    await post(`/api/control/channels/${encodeURIComponent(ch.id)}/test`, {});
-                    toast(tr("通道测试成功"), "ok");
-                  } catch (err) {
-                    toast(err.message, "err");
-                  }
+              "div",
+              { className: "v-card-foot" },
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "v-btn v-btn-soft v-btn-sm",
+                  onClick: () => openPeersSheet(ch),
                 },
-              },
-              tr("测试"),
+                tr("主人绑定与配对"),
+              ),
+              ...extraActions,
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "v-btn v-btn-ghost v-btn-sm",
+                  onClick: async () => {
+                    try {
+                      await post(`/api/control/channels/${encodeURIComponent(ch.id)}/test`, {});
+                      toast(tr("通道测试成功"), "ok");
+                    } catch (err) {
+                      toast(err.message, "err");
+                    }
+                  },
+                },
+                tr("测试"),
+              ),
             ),
           ),
         ),
@@ -104,8 +192,8 @@ export async function renderChannels(root) {
     chGrid.appendChild(el("div", { className: "v-card" }, emptyState(tr("尚未配置额外渠道"))));
   }
 
-  // Optional WeChat card (if enabled on backend)
-  if (wx) {
+  // Only show standalone optional WeChat card when not already merged above
+  if (wx && !wechatMerged) {
     chGrid.appendChild(buildWeChatCard(wx, () => renderChannels(root)));
   }
 
@@ -132,8 +220,12 @@ export async function renderChannels(root) {
 
 function buildQQHeroCard(qq, reload) {
   const status = qq || {};
-  const loggedIn = Boolean(status.logged_in || (status.napcat && status.napcat.logged_in));
+  const login = status.login || {};
+  const loggedIn = Boolean(login.logged_in || status.logged_in || (status.napcat && status.napcat.logged_in));
   const installed = status.installed !== false;
+  const accountText = login.nick
+    ? `${login.nick}${login.uin ? ` (${login.uin})` : ""}`
+    : (login.uin || "");
   const screenWrap = el("div", { hidden: true, style: { marginTop: "14px" } });
 
   const actionBtn = (label, action, cls = "v-btn v-btn-soft v-btn-sm") =>
@@ -184,7 +276,13 @@ function buildQQHeroCard(qq, reload) {
           badge(loggedIn ? tr("QQ 已在线") : installed ? tr("等待登录") : tr("未安装"), loggedIn ? "ok" : "warn"),
         ),
         el("h2", { style: { margin: "4px 0 0", fontSize: "20px" } }, "QQ (SnowLuma)"),
-        el("p", { className: "v-card-sub" }, tr("个人 1v1 陪伴主渠道，支持文字、图片、语音转写与表情包收发")),
+        el(
+          "p",
+          { className: "v-card-sub" },
+          loggedIn && accountText
+            ? tr("已登录账号：{0} · 底层复用 OneBot 协议（napcat 标识）", accountText)
+            : tr("个人 1v1 陪伴主渠道，支持文字、图片、语音转写与表情包收发"),
+        ),
       ),
       el(
         "div",
@@ -198,22 +296,44 @@ function buildQQHeroCard(qq, reload) {
   );
 }
 
-function renderQQScreen(host) {
+async function renderQQScreen(host) {
   clear(host);
+  const statusEl = el("span", { className: "v-help" }, tr("正在获取登录画面…"));
   const img = el("img", {
     className: "v-screen-img",
-    src: `/api/control/qq/screen?t=${Date.now()}`,
     alt: tr("QQ 登录画面"),
+    hidden: true,
   });
+  let shotMeta = null;
+
+  const loadShot = async () => {
+    statusEl.textContent = tr("正在刷新画面…");
+    try {
+      const shot = await get(`/api/control/qq/screen?t=${Date.now()}`);
+      if (shot && shot.image) {
+        shotMeta = shot;
+        img.src = shot.image;
+        img.hidden = false;
+        statusEl.textContent = tr("点击画面即可远程操作");
+      } else {
+        statusEl.textContent = tr("暂时无法读取 QQ 画面");
+      }
+    } catch (err) {
+      statusEl.textContent = err.message;
+    }
+  };
+
   img.addEventListener("click", async (ev) => {
     const r = img.getBoundingClientRect();
-    const x = Math.round(((ev.clientX - r.left) / r.width) * (img.naturalWidth || r.width));
-    const y = Math.round(((ev.clientY - r.top) / r.height) * (img.naturalHeight || r.height));
+    const ox = (shotMeta && shotMeta.offset_x) || 0;
+    const oy = (shotMeta && shotMeta.offset_y) || 0;
+    const w = (shotMeta && shotMeta.width) || img.naturalWidth || r.width;
+    const h = (shotMeta && shotMeta.height) || img.naturalHeight || r.height;
+    const x = Math.round(ox + ((ev.clientX - r.left) / r.width) * w);
+    const y = Math.round(oy + ((ev.clientY - r.top) / r.height) * h);
     try {
       await post("/api/control/qq/click", { x, y });
-      window.setTimeout(() => {
-        img.src = `/api/control/qq/screen?t=${Date.now()}`;
-      }, 450);
+      window.setTimeout(loadShot, 450);
     } catch (err) {
       toast(err.message, "err");
     }
@@ -223,13 +343,12 @@ function renderQQScreen(host) {
     {
       type: "button",
       className: "v-btn v-btn-soft v-btn-sm",
-      onClick: () => {
-        img.src = `/api/control/qq/screen?t=${Date.now()}`;
-      },
+      onClick: loadShot,
     },
     tr("刷新画面"),
   );
-  host.append(el("div", { className: "v-col" }, el("div", { className: "v-row" }, refreshBtn, el("span", { className: "v-help" }, tr("点击画面即可远程操作"))), img));
+  host.append(el("div", { className: "v-col" }, el("div", { className: "v-row" }, refreshBtn, statusEl), img));
+  await loadShot();
 }
 
 function buildWeChatCard(wx, reload) {
@@ -281,8 +400,12 @@ function buildWeChatCard(wx, reload) {
       el("div", null, el("h3", { className: "v-card-title" }, tr("微信（可选渠道）")), el("p", { className: "v-card-sub" }, disabled ? tr("未启用微信客户端（已解耦）") : wx.account || tr("未登录"))),
       badge(wx.logged_in ? tr("已登录") : disabled ? tr("未启用") : tr("未登录"), wx.logged_in ? "ok" : ""),
     ),
-    wx.qr && wx.qr.image ? el("img", { className: "v-qr-img", src: wx.qr.image, alt: tr("微信登录二维码") }) : null,
-    el("div", { className: "v-row", style: { marginTop: "10px" } }, loginBtn, logoutBtn),
+    el(
+      "div",
+      { className: "v-card-body" },
+      wx.qr && wx.qr.image ? el("img", { className: "v-qr-img", src: wx.qr.image, alt: tr("微信登录二维码") }) : null,
+      el("div", { className: "v-card-foot" }, loginBtn, logoutBtn),
+    ),
   );
 }
 
@@ -290,7 +413,7 @@ function openPeersSheet(channel) {
   openBottomSheet({
     title: tr("{0} · 主人绑定与配对", channel.label || channel.id),
     subtitle: tr("向下拖动关闭，向上拖动展开完整列表"),
-    initialSnap: "half",
+    initialSnap: "expanded",
     renderBody: async (body) => {
       body.appendChild(el("div", { className: "v-help" }, tr("正在加载绑定记录…")));
       try {

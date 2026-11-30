@@ -75,3 +75,62 @@ export function put(path, json = {}) {
 export function del(path, json = undefined) {
   return api(path, { method: "DELETE", json });
 }
+
+/**
+ * Reliable authenticated file download via fetch() + Blob URL.
+ * Works cleanly across browsers even over self-signed HTTPS where direct <a download>
+ * navigations are often blocked as insecure.
+ */
+export async function downloadFile(path, fallbackName = "download") {
+  const reqHeaders = {};
+  if (activeScope) {
+    reqHeaders["X-Violet-Persona"] = activeScope;
+  }
+  const resp = await fetch(path, {
+    method: "GET",
+    credentials: "same-origin",
+    headers: reqHeaders,
+  });
+  if (resp.status === 401) {
+    window.location.href = "/auth/login";
+    throw new Error(tr("登录已失效，请重新登录"));
+  }
+  if (!resp.ok) {
+    const ctype = resp.headers.get("content-type") || "";
+    let msg = `HTTP ${resp.status}`;
+    try {
+      if (ctype.includes("application/json")) {
+        const j = await resp.json();
+        msg = (j && (j.error || j.message)) || msg;
+      } else {
+        const txt = await resp.text();
+        if (txt) msg = txt.slice(0, 160);
+      }
+    } catch {
+      // keep status fallback
+    }
+    throw new Error(msg);
+  }
+  let filename = fallbackName;
+  const cd = resp.headers.get("content-disposition") || "";
+  const match = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
+  if (match && match[1]) {
+    try {
+      filename = decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, ""));
+    } catch {
+      filename = match[1].trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  const blob = await resp.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  window.setTimeout(() => {
+    link.remove();
+    URL.revokeObjectURL(blobUrl);
+  }, 1500);
+}

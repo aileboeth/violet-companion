@@ -221,28 +221,73 @@ function buildWebSearchCard(byKey, webData, reload) {
     ),
     el(
       "div",
-      { className: "v-col" },
+      { className: "v-card-body" },
       webData && webData.today ? el("div", { className: "v-help" }, tr("今日搜索 {0} 次 · 抓取网页 {1} 次", webData.today.searches || 0, webData.today.fetches || 0)) : null,
-      el("div", { className: "v-row" }, el("div", { style: { flex: "1" } }, qIn), testSearch, toggleBtn),
+      el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("即时搜索测试")), qIn),
+      el("div", { className: "v-card-foot" }, testSearch, toggleBtn),
     ),
   );
 }
 
 function buildPhoneMcpCard(phoneData, reload) {
   const p = phoneData || {};
-  const connected = Boolean(p.connected || (p.server && p.server.connected));
-  const urlIn = el("input", { className: "v-input", value: p.url || "", placeholder: tr("手机中继 MCP 地址") });
-  const tokIn = el("input", { className: "v-input", type: "password", placeholder: tr("配对 Token") });
+  const relay = p.relay || {};
+  const health = p.health || {};
+  const server = p.server || {};
+  const installed = Boolean(p.installed);
+  const deviceConnected = Boolean(health.device_connected || p.connected || server.connected);
+  const relayReachable = Boolean(health.reachable);
+  const toolCount = Number(server.tools || 0);
+  const serverReady = Boolean(server.enabled !== false && (toolCount > 0 || server.status === "ok" || server.status === "connected" || server.token_set));
+
+  let statusText = tr("未连接");
+  let statusTone = "";
+  if (deviceConnected) {
+    statusText = toolCount > 0 ? tr("手机已在线 · {0} 工具", toolCount) : tr("手机已在线");
+    statusTone = "ok";
+  } else if (installed && relayReachable) {
+    statusText = serverReady ? tr("中继在线 · 等待手机") : tr("中继就绪 · 待配对");
+    statusTone = "warn";
+  } else if (serverReady) {
+    statusText = toolCount > 0 ? tr("已接入 · {0} 工具", toolCount) : tr("已配置");
+    statusTone = "ok";
+  }
+
+  const relayInfo = [];
+  if (relay.device_url) {
+    relayInfo.push(
+      el(
+        "div",
+        { className: "v-help v-mono" },
+        tr("手机中继：{0}", relay.device_url) + (relay.pin ? ` · PIN ${relay.pin}` : ""),
+      ),
+    );
+  } else if (server.url) {
+    relayInfo.push(el("div", { className: "v-help v-mono" }, tr("MCP 地址：{0}", server.url)));
+  }
+
+  const tokIn = el("input", {
+    className: "v-input",
+    type: "password",
+    placeholder: server.token_set
+      ? tr("访问令牌已配置（输入新令牌可更新）")
+      : tr("粘贴手机 Violet MCP 访问令牌"),
+  });
   const connBtn = el(
     "button",
     {
       type: "button",
       className: "v-btn v-btn-primary v-btn-sm",
       onClick: async () => {
+        const token = tokIn.value.trim();
+        if (!token) {
+          toast(tr("请先粘贴手机端访问令牌"), "err");
+          return;
+        }
         connBtn.disabled = true;
         try {
-          await post("/api/control/phone-mcp/connect", { url: urlIn.value.trim(), token: tokIn.value.trim() });
-          toast(tr("手机 MCP 已保存并连接"), "ok");
+          await post("/api/control/phone-mcp/connect", { token });
+          toast(tr("手机 MCP 令牌已保存并刷新连接"), "ok");
           reload();
         } catch (err) {
           toast(err.message, "err");
@@ -251,7 +296,7 @@ function buildPhoneMcpCard(phoneData, reload) {
         }
       },
     },
-    tr("连接手机"),
+    server.token_set ? tr("更新令牌并重连") : tr("连接手机"),
   );
 
   return el(
@@ -261,9 +306,15 @@ function buildPhoneMcpCard(phoneData, reload) {
       "div",
       { className: "v-card-head" },
       el("div", null, el("h3", { className: "v-card-title" }, tr("手机感知（Violet MCP）")), el("p", { className: "v-card-sub" }, tr("连接 Android 手机，提供亮屏/电量/位置与生活动静感知"))),
-      badge(connected ? tr("已连接") : tr("未连接"), connected ? "ok" : ""),
+      badge(statusText, statusTone),
     ),
-    el("div", { className: "v-col" }, urlIn, tokIn, el("div", { className: "v-row" }, connBtn)),
+    el(
+      "div",
+      { className: "v-card-body" },
+      ...relayInfo,
+      el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("访问令牌")), tokIn),
+      el("div", { className: "v-card-foot" }, connBtn),
+    ),
   );
 }
 

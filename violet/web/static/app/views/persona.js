@@ -32,8 +32,19 @@ export async function renderPersona(root) {
     return;
   }
 
-  const templates = tplData.templates || [];
-  const activeKey = tplData.current_template || "violet";
+  const templates = [...(tplData.templates || [])];
+  const activeKey =
+    (tplData.current && typeof tplData.current === "object" ? tplData.current.template : tplData.current) ||
+    (tplData.in_effect && tplData.in_effect.template) ||
+    tplData.current_template ||
+    "violet";
+  if (tplData.custom && tplData.custom.exists && !templates.some((t) => t.key === "custom")) {
+    templates.push({
+      key: "custom",
+      title: tplData.custom.title || tplData.custom.name || tr("自定义人设"),
+      summary: tplData.custom.summary || tr("你创建的自定义角色设定"),
+    });
+  }
   const rel = tplData.relationship || {};
   const about = (tplData.about && tplData.about.fields) || {};
 
@@ -299,11 +310,11 @@ function buildRelationshipCard(tplData, rel, reload) {
     el("div", { className: "v-card-head" }, el("div", null, el("h3", { className: "v-card-title" }, tr("关系与阶段")), el("p", { className: "v-card-sub" }, tr("决定她的称呼、亲密边界与语气演进")))),
     el(
       "div",
-      { className: "v-col" },
+      { className: "v-card-body" },
       el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("你们的关系")), kindSel),
       el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("对你的称呼")), callIn),
       el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("熟悉阶段锁定")), stageSel),
-      el("div", { className: "v-row" }, saveRel),
+      el("div", { className: "v-card-foot" }, saveRel),
     ),
   );
 }
@@ -352,7 +363,7 @@ function buildAboutCard(about, reload) {
     el("div", { className: "v-card-head" }, el("div", null, el("h3", { className: "v-card-title" }, tr("关于你")), el("p", { className: "v-card-sub" }, tr("让她在自然聊天和生日祝福中记住你的基本情况")))),
     el(
       "div",
-      { className: "v-col" },
+      { className: "v-card-body" },
       el("div", { className: "v-grid v-grid-2" },
         el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("名字")), nameIn),
         el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("性别")), genderSel),
@@ -362,7 +373,7 @@ function buildAboutCard(about, reload) {
         el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("城市")), cityIn),
       ),
       el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("兴趣爱好")), hobbiesIn),
-      el("div", { className: "v-row" }, saveBtn),
+      el("div", { className: "v-card-foot" }, saveBtn),
     ),
   );
 }
@@ -426,9 +437,15 @@ function buildWorldStoryCard(lifeData, storyData, reload) {
       )
     : null;
 
+  const LIFE_SOURCE_LABELS = {
+    life_daily: tr("日常表自动生成"),
+    story_director: tr("互动故事线"),
+    chat: tr("对话记录"),
+  };
   const evList = el("div", { className: "v-list" });
   if (events.length) {
     for (const ev of events.slice(0, 5)) {
+      const srcLabel = LIFE_SOURCE_LABELS[ev.source] || ev.source || "";
       evList.appendChild(
         el(
           "div",
@@ -437,7 +454,7 @@ function buildWorldStoryCard(lifeData, storyData, reload) {
             "div",
             { className: "v-item-main" },
             el("div", { className: "v-item-title" }, ev.content || ""),
-            el("div", { className: "v-item-meta" }, `${(ev.occurred_at || "").slice(0, 16).replace("T", " ")} · ${ev.source || ""}`),
+            el("div", { className: "v-item-meta" }, `${(ev.occurred_at || "").slice(0, 16).replace("T", " ")} · ${srcLabel}`),
           ),
         ),
       );
@@ -462,7 +479,7 @@ function buildWorldStoryCard(lifeData, storyData, reload) {
     ),
     el(
       "div",
-      { className: "v-col" },
+      { className: "v-card-body" },
       activeArc
         ? el(
             "div",
@@ -475,16 +492,21 @@ function buildWorldStoryCard(lifeData, storyData, reload) {
             ),
             badge(activeArc.status_label || activeArc.status || "active", "ok"),
           )
-        : emptyState(tr("当前没有进行中的故事线")),
+        : el("div", { className: "v-empty", style: { flex: "none", minHeight: "64px" } }, tr("当前没有进行中的故事线")),
       el("div", { className: "v-row" }, activeArc ? advanceBtn : null, newArcBtn, resolveBtn),
-      el("div", { className: "v-label", style: { marginTop: "6px" } }, tr("近期日常动态")),
+      el(
+        "div",
+        { style: { marginTop: "4px" } },
+        el("div", { className: "v-label" }, tr("近期日常动态")),
+        el("div", { className: "v-help" }, tr("按人设日常表零调用补齐近两日作息，非旧缓存")),
+      ),
       evList,
     ),
   );
 }
 
 function buildSandboxCard() {
-  const feed = el("div", { className: "v-chat-feed" }, emptyState(tr("在沙盒中试聊一句，不会写入正式记忆")));
+  const feed = el("div", { className: "v-chat-feed", style: { flex: "1", minHeight: "200px" } }, emptyState(tr("在沙盒中试聊一句，不会写入正式记忆")));
   const input = el("input", { className: "v-input", placeholder: tr("输入一句试聊内容…") });
   const send = async () => {
     const text = input.value.trim();
@@ -513,6 +535,11 @@ function buildSandboxCard() {
     "div",
     { className: "v-card" },
     el("div", { className: "v-card-head" }, el("div", null, el("h3", { className: "v-card-title" }, tr("人设试聊沙盒")), el("p", { className: "v-card-sub" }, tr("实时预览当前人设的语气与风格")))),
-    el("div", { className: "v-col" }, feed, el("div", { className: "v-row" }, el("div", { style: { flex: "1" } }, input), sendBtn)),
+    el(
+      "div",
+      { className: "v-card-body" },
+      feed,
+      el("div", { className: "v-card-foot" }, el("div", { style: { flex: "1" } }, input), sendBtn),
+    ),
   );
 }

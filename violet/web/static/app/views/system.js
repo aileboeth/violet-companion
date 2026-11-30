@@ -4,7 +4,7 @@
  * Run Logs (#log-trace), Version Updates, and Reset / Restart controls.
  */
 
-import { get, post, put } from "../core/api.js";
+import { downloadFile, get, post, put } from "../core/api.js";
 import { badge, clear, el, emptyState } from "../core/dom.js";
 import { tr } from "../core/i18n.js";
 import { setPendingSettings, setViewHeader, toast } from "../core/store.js";
@@ -20,6 +20,32 @@ export async function renderSystem(root) {
   setViewHeader("设置与系统");
   clear(root);
 
+  let renderSeq = 0;
+  const body = el("div", { className: "v-col" });
+  const tabBtns = {};
+
+  const loadSub = async () => {
+    const seq = ++renderSeq;
+    for (const [k, b] of Object.entries(tabBtns)) {
+      b.classList.toggle("is-active", k === activeSub);
+    }
+    const staging = el("div", { className: "v-col" });
+    if (activeSub === "settings") {
+      await renderSettingsEditor(staging);
+    } else if (activeSub === "maintenance") {
+      await renderMaintenance(staging);
+    } else {
+      await renderLogsAndDiag(staging);
+    }
+    if (seq !== renderSeq || !root.isConnected) return;
+    clear(body);
+    while (staging.firstChild) {
+      body.appendChild(staging.firstChild);
+    }
+    attachTiltCards(body);
+    applyCascade(body, { selector: ".v-card, .v-item", stepMs: 28 });
+  };
+
   const subNav = el(
     "div",
     { className: "v-tabs" },
@@ -27,35 +53,28 @@ export async function renderSystem(root) {
       ["settings", "核心设置"],
       ["maintenance", "数据库与维护"],
       ["logs", "日志与诊断"],
-    ].map(([k, label]) =>
-      el(
+    ].map(([k, label]) => {
+      const btn = el(
         "button",
         {
           type: "button",
           className: `v-tab ${activeSub === k ? "is-active" : ""}`,
           onClick: () => {
+            if (activeSub === k) return;
             activeSub = k;
             setPendingSettings({});
-            renderSystem(root);
+            loadSub();
           },
         },
         tr(label),
-      ),
-    ),
+      );
+      tabBtns[k] = btn;
+      return btn;
+    }),
   );
 
-  const body = el("div", { className: "v-col" });
   root.append(subNav, body);
-
-  if (activeSub === "settings") {
-    await renderSettingsEditor(body);
-  } else if (activeSub === "maintenance") {
-    await renderMaintenance(body);
-  } else {
-    await renderLogsAndDiag(body);
-  }
-  attachTiltCards(body);
-  applyCascade(body, { selector: ".v-card, .v-item", stepMs: 28 });
+  await loadSub();
 }
 
 async function renderSettingsEditor(host) {
@@ -236,7 +255,7 @@ function openHistorySheet(reload) {
   openBottomSheet({
     title: tr("设置修改历史与一键回滚"),
     subtitle: tr("任意一次保存均可完整回滚（密钥除外）"),
-    initialSnap: "half",
+    initialSnap: "expanded",
     renderBody: async (body, { close }) => {
       try {
         const rows = (await get("/api/control/settings/history?limit=25")) || [];
@@ -398,13 +417,13 @@ async function renderMaintenance(host) {
         "div",
         { className: "v-card", dataset: { tilt: "1" } },
         el("div", { className: "v-card-head" }, el("div", null, el("h3", { className: "v-card-title" }, tr("版本与服务")), el("p", { className: "v-card-sub" }, tr("当前版本：{0}", (upd && upd.current) || "Violet")))),
-        el("div", { className: "v-row" }, restartBtn),
+        el("div", { className: "v-card-foot" }, restartBtn),
       ),
       el(
         "div",
         { className: "v-card", dataset: { tilt: "1" } },
         el("div", { className: "v-card-head" }, el("div", null, el("h3", { className: "v-card-title" }, tr("翻篇与配置重置")), el("p", { className: "v-card-sub" }, tr("安全维护操作，重要数据会先归档备份")))),
-        el("div", { className: "v-row" }, cutBtn, resetCfgBtn),
+        el("div", { className: "v-card-foot" }, cutBtn, resetCfgBtn),
       ),
     ),
   );
@@ -478,7 +497,25 @@ async function renderLogsAndDiag(host) {
   levelSel.addEventListener("change", loadLogs);
   await loadLogs();
 
-  const dlLink = el("a", { className: "v-btn v-btn-ghost v-btn-sm", href: "/api/control/logs/download" }, tr("下载日志"));
+  const dlLink = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-ghost v-btn-sm",
+      onClick: async (ev) => {
+        const b = ev.currentTarget;
+        b.disabled = true;
+        try {
+          await downloadFile("/api/control/logs/download", "violet-logs.txt");
+        } catch (err) {
+          toast(tr("下载日志失败：{0}", err.message), "err");
+        } finally {
+          b.disabled = false;
+        }
+      },
+    },
+    tr("下载日志"),
+  );
 
   host.appendChild(
     el(

@@ -259,20 +259,35 @@ export async function renderOverview(root, { navigate }) {
       );
     }
   } else {
+    const CH_TYPES = {
+      napcat: tr("QQ（SnowLuma）"),
+      wechat_ilink: tr("微信（iLink）"),
+      qqbot: tr("QQ 官方机器人"),
+      telegram: tr("Telegram 机器人"),
+    };
+    const chState = (raw) => {
+      const s = String(raw || "idle").toLowerCase();
+      if (["running", "connected", "online", "logged_in"].includes(s)) return [tr("已连接"), "ok"];
+      if (s === "needs_login") return [tr("待登录"), "warn"];
+      if (["starting", "connecting"].includes(s)) return [tr("连接中"), "warn"];
+      if (s === "error") return [tr("连接异常"), "danger"];
+      return [tr("未运行"), ""];
+    };
     const chList = channels.length
-      ? channels.map((c) =>
-          el(
+      ? channels.map((c) => {
+          const [stText, stTone] = chState(c.state);
+          return el(
             "div",
             { className: "v-item" },
             el(
               "div",
               { className: "v-item-main" },
-              el("div", { className: "v-item-title" }, c.label || c.type),
-              el("div", { className: "v-item-meta" }, c.type || ""),
+              el("div", { className: "v-item-title" }, c.label || CH_TYPES[c.type] || c.type),
+              el("div", { className: "v-item-meta" }, CH_TYPES[c.type] || c.type || ""),
             ),
-            badge(c.state || "idle", ["running", "connected", "online"].includes(String(c.state || "").toLowerCase()) ? "ok" : ""),
-          ),
-        )
+            badge(stText, stTone),
+          );
+        })
       : [emptyState(tr("暂无待处理审批，也没有近期错误"))];
     chList.forEach((n) => rightList.appendChild(n));
   }
@@ -335,7 +350,7 @@ function openEventSheet(evt) {
   openBottomSheet({
     title: tr("主动联系详情"),
     subtitle: (evt.created_at || "").slice(0, 19).replace("T", " "),
-    initialSnap: "half",
+    initialSnap: "expanded",
     renderBody: (body) => {
       body.append(
         el(

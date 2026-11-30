@@ -11,6 +11,12 @@
 "AI 人设使用模型原生表达": [
 "ai/control_config.py"
 ],
+"AI 已重新识别表情含义": [
+"app/views/media.js"
+],
+"AI 重新识图": [
+"app/views/media.js"
+],
 "AI（知道自己是 AI）": [
 "persona/templates/ai.json"
 ],
@@ -29,6 +35,9 @@
 ],
 "Brave Search（付费 API）": [
 "ai/control_config.py"
+],
+"CSV 模板": [
+"app/views/memory.js"
 ],
 "Chat agent 没有运行": [
 "wx_ilink_py/setup_routes.py"
@@ -53,6 +62,9 @@
 ],
 "MCP {0}：{1}": [
 "ai/diagnostics.py"
+],
+"MCP 地址：{0}": [
+"app/views/models.js"
 ],
 "MCP 工具服务器": [
 "app/views/models.js"
@@ -90,6 +102,10 @@
 "QQ 专用聊天模型": [
 "ai/control_config.py"
 ],
+"QQ 官方机器人": [
+"app/views/channels.js",
+"app/views/overview.js"
+],
 "QQ 已在线": [
 "app/views/channels.js"
 ],
@@ -114,6 +130,9 @@
 "QQ 群聊、陌生人私聊与空间（可选扩展）": [
 "app/views/channels.js"
 ],
+"QQ（SnowLuma，兼容标识 napcat）": [
+"app/views/channels.js"
+],
 "QQ（机器人）": [
 "wx_ilink_py/control_routes.py",
 "wx_ilink_py/persona_routes.py"
@@ -129,6 +148,10 @@
 ],
 "Telegram 专用聊天模型": [
 "ai/control_config.py"
+],
+"Telegram 机器人": [
+"app/views/channels.js",
+"app/views/overview.js"
 ],
 "Token 消耗": [
 "app/motion/chart.js"
@@ -229,6 +252,9 @@
 "{0} 温度": [
 "ai/control_config.py"
 ],
+"{0} 门课": [
+"app/views/memory.js"
+],
 "{0}:{1} 连接不上（防火墙 / 网络 / 对方服务不在）": [
 "ai/diagnostics.py"
 ],
@@ -300,10 +326,19 @@
 "下次计划时间：{0}": [
 "app/views/overview.js"
 ],
+"下载 JSON 模板": [
+"app/views/memory.js"
+],
 "下载太慢": [
 "tools/violet_sources.py"
 ],
+"下载失败：{0}": [
+"app/views/memory.js"
+],
 "下载日志": [
+"app/views/system.js"
+],
+"下载日志失败：{0}": [
 "app/views/system.js"
 ],
 "下载来源": [
@@ -315,7 +350,7 @@
 "下载标准格式模板": [
 "app/views/memory.js"
 ],
-"下载课表模板": [
+"下载课表模板失败：{0}": [
 "app/views/memory.js"
 ],
 "下限不能大于上限": [
@@ -378,6 +413,12 @@
 ],
 "中文": [
 "app/main.js"
+],
+"中继在线 · 等待手机": [
+"app/views/models.js"
+],
+"中继就绪 · 待配对": [
+"app/views/models.js"
 ],
 "主人": [
 "wx_ilink_py/control_routes.py"
@@ -459,8 +500,14 @@
 "二维码已过期，正在换新的": [
 "wx_ilink_py/ops_page_routes.py"
 ],
+"互动故事线": [
+"app/views/persona.js"
+],
 "五": [
 "ai/schedule/importer.py"
+],
+"五官神态": [
+"app/views/media.js"
 ],
 "亲近（默认）": [
 "ai/persona_templates.py",
@@ -563,8 +610,14 @@
 "你们的关系": [
 "app/views/persona.js"
 ],
+"你创建的自定义角色设定": [
+"app/views/persona.js"
+],
 "你发的": [
 "ai/stickers.py"
+],
+"你可以自由修改这里的含义，Violet 聊天时会直接按你的描述理解并选用这张表情包": [
+"app/views/media.js"
 ],
 "你在群里让她禁言、解除禁言、改群名片、设精华、发群公告时（她得是那个群的管理员）。自己做：你说了她就做；先问你：她再私聊你确认一次；不允许：不做。别人让她做都不算。": [
 "ai/permissions.py"
@@ -597,8 +650,17 @@
 "例如：interest / residence.usual / other": [
 "app/views/memory.js"
 ],
+"例如：二十岁出头的温柔女生，神情安静自然": [
+"app/views/media.js"
+],
+"例如：五官清秀柔和，眉眼安静": [
+"app/views/media.js"
+],
 "例如：喜欢摄影和轻音乐": [
 "app/views/memory.js"
+],
+"例如：宽松针织衫、棉质衬衫等日常穿搭": [
+"app/views/media.js"
 ],
 "例如：小周 / 哥哥 / 留空": [
 "app/views/persona.js"
@@ -608,6 +670,9 @@
 ],
 "例如：林晚 / 温柔学姐": [
 "app/views/persona.js"
+],
+"例如：深色及肩长发，自然微卷": [
+"app/views/media.js"
 ],
 "保存": [
 "app/views/memory.js"
@@ -653,6 +718,9 @@
 ],
 "保存纠正": [
 "app/views/memory.js"
+],
+"保持自拍与生活照中的人物形象、发色与穿搭一致": [
+"app/views/media.js"
 ],
 "保留现有记忆": [
 "app/views/persona.js"
@@ -787,9 +855,6 @@
 "冷静可靠": [
 "persona/templates/calm.json"
 ],
-"准确描述表情包的动作、语气和适用场景…": [
-"app/views/media.js"
-],
 "凭据 / Token": [
 "app/views/channels.js"
 ],
@@ -893,6 +958,12 @@
 "博查（付费 API）": [
 "ai/control_config.py"
 ],
+"即将开始": [
+"app/views/memory.js"
+],
+"即时搜索测试": [
+"app/views/models.js"
+],
 "卸载 SearXNG": [
 "wx_ilink_py/control_routes.py"
 ],
@@ -916,6 +987,9 @@
 ],
 "发动态需要确认（confirm: true）": [
 "wx_ilink_py/qq_routes.py"
+],
+"发型发色": [
+"app/views/media.js"
 ],
 "发现 {0} 张旧表可安全清理": [
 "app/main.js"
@@ -1294,6 +1368,9 @@
 "对话翻篇": [
 "app/views/system.js"
 ],
+"对话记录": [
+"app/views/persona.js"
+],
 "导入失败，课表没有任何改动": [
 "wx_ilink_py/schedule_routes.py"
 ],
@@ -1309,11 +1386,14 @@
 "导入结果和预览的不一样（导入方式或数据变了），课表没有改动，请重新预览": [
 "ai/schedule/importer.py"
 ],
-"导出当前记录": [
+"导出": [
 "app/views/memory.js"
 ],
-"导出表情包": [
-"app/views/media.js"
+"导出失败：{0}": [
+"app/views/memory.js"
+],
+"导出当前记录": [
+"app/views/memory.js"
 ],
 "小测": [
 "ai/schedule/importer.py"
@@ -1344,6 +1424,9 @@
 ],
 "尝试次数太多，请稍后再试": [
 "wx_ilink_py/auth.py"
+],
+"就绪": [
+"app/views/media.js"
 ],
 "展开中": [
 "ai/story_store.py"
@@ -1424,6 +1507,7 @@
 "app/views/persona.js"
 ],
 "已启用": [
+"app/views/media.js",
 "app/views/models.js"
 ],
 "已启用按需联网搜索": [
@@ -1453,6 +1537,9 @@
 "已开启新故事线": [
 "app/views/persona.js"
 ],
+"已开始绘制预设表情包，稍后刷新查看": [
+"app/views/media.js"
+],
 "已归档": [
 "app/views/memory.js"
 ],
@@ -1479,6 +1566,9 @@
 ],
 "已排入下一次调度检查": [
 "app/views/overview.js"
+],
+"已接入 · {0} 工具": [
+"app/views/models.js"
 ],
 "已接入渠道": [
 "app/views/channels.js"
@@ -1507,6 +1597,12 @@
 "已登录": [
 "app/views/channels.js"
 ],
+"已登录账号：{0}": [
+"app/views/channels.js"
+],
+"已登录账号：{0} · 底层复用 OneBot 协议（napcat 标识）": [
+"app/views/channels.js"
+],
 "已确认，正在登录": [
 "wx_ilink_py/ops_page_routes.py"
 ],
@@ -1518,6 +1614,9 @@
 ],
 "已经有同名的服务器（包括 .env 和内置的）": [
 "ai/mcp_admin.py"
+],
+"已结束": [
+"app/views/memory.js"
 ],
 "已翻篇：模型不再看到此前的上下文，历史记录仍保留": [
 "app/views/system.js"
@@ -1541,13 +1640,17 @@
 "app/views/overview.js"
 ],
 "已连接": [
-"app/views/models.js"
+"app/views/channels.js",
+"app/views/overview.js"
 ],
 "已连接：": [
 "ai/setup_status.py"
 ],
 "已退出微信登录": [
 "app/views/channels.js"
+],
+"已配置": [
+"app/views/models.js"
 ],
 "已配置 {0} 个工具服务器": [
 "ai/setup_status.py"
@@ -1652,6 +1755,10 @@
 "待批准操作": [
 "app/views/overview.js"
 ],
+"待登录": [
+"app/views/channels.js",
+"app/views/overview.js"
+],
 "很久没有进度了：服务器上的任务可能已经中断，可以再试一次": [
 "ai/root_tasks.py"
 ],
@@ -1664,6 +1771,12 @@
 ],
 "微信登录二维码": [
 "app/views/channels.js"
+],
+"微信（iLink 可选渠道）": [
+"app/views/channels.js"
+],
+"微信（iLink）": [
+"app/views/overview.js"
 ],
 "微信（可选渠道）": [
 "app/views/channels.js"
@@ -1734,10 +1847,16 @@
 "手动检查": [
 "ai/control_config.py"
 ],
-"手机 MCP 已保存并连接": [
+"手机 MCP 令牌已保存并刷新连接": [
 "app/views/models.js"
 ],
-"手机中继 MCP 地址": [
+"手机中继：{0}": [
+"app/views/models.js"
+],
+"手机已在线": [
+"app/views/models.js"
+],
+"手机已在线 · {0} 工具": [
 "app/views/models.js"
 ],
 "手机感知（Violet MCP）": [
@@ -1769,6 +1888,9 @@
 ],
 "拒绝过": [
 "ai/permissions.py"
+],
+"按人设日常表零调用补齐近两日作息，非旧缓存": [
+"app/views/persona.js"
 ],
 "按关系类型在重要节日/生日当天送上祝福，不占日常主动额度": [
 "ai/control_config.py"
@@ -1836,9 +1958,6 @@
 "推进剧情": [
 "app/views/persona.js"
 ],
-"描述角色的外貌特征、发色穿搭，保证自拍/生活照形象一致…": [
-"app/views/media.js"
-],
 "提醒、静默时段、课表和每日记忆整理按此 IANA 时区计算": [
 "ai/control_config.py"
 ],
@@ -1872,7 +1991,7 @@
 "支持 violet-chat-export v1 JSON、Violet 导出 JSON 与 JSONL，导入前可预览校验": [
 "app/views/memory.js"
 ],
-"支持动图多帧语义识别；点击任意表情在底部抽屉修改含义或启停": [
+"支持动图多帧语义识别；点击任意表情自定义含义、AI 重识或启停": [
 "app/views/media.js"
 ],
 "支持查看修订历史、直接纠正或彻底遗忘": [
@@ -1944,6 +2063,9 @@
 "数据库空间：{0}": [
 "app/views/system.js"
 ],
+"整体形象": [
+"app/views/media.js"
+],
 "整学期替换要先预览，再按预览确认": [
 "ai/schedule/importer.py"
 ],
@@ -2005,6 +2127,9 @@
 "ai/control_config.py"
 ],
 "日常作息与互动故事线": [
+"app/views/persona.js"
+],
+"日常表自动生成": [
 "app/views/persona.js"
 ],
 "日志与诊断": [
@@ -2106,11 +2231,17 @@
 "暂无配置检查项": [
 "app/views/overview.js"
 ],
+"暂时无法读取 QQ 画面": [
+"app/views/channels.js"
+],
 "暗线埋伏笔": [
 "ai/story_store.py"
 ],
 "曲": [
 "ai/persona_templates.py"
+],
+"更新令牌并重连": [
+"app/views/models.js"
 ],
 "更新方式": [
 "ai/control_config.py"
@@ -2183,7 +2314,8 @@
 "ai/control_config.py"
 ],
 "未启用": [
-"app/views/channels.js"
+"app/views/channels.js",
+"app/views/media.js"
 ],
 "未启用微信客户端": [
 "wx_ilink_py/ops_page_routes.py"
@@ -2218,6 +2350,10 @@
 "未设置": [
 "app/views/overview.js",
 "app/views/system.js"
+],
+"未运行": [
+"app/views/channels.js",
+"app/views/overview.js"
 ],
 "未连接": [
 "app/views/models.js"
@@ -2337,11 +2473,17 @@
 "歌": [
 "ai/persona_templates.py"
 ],
+"正在刷新画面…": [
+"app/views/channels.js"
+],
 "正在加载绑定记录…": [
 "app/views/channels.js"
 ],
 "正在检查模型、服务状态与数据库健康…": [
 "app/main.js"
+],
+"正在获取登录画面…": [
+"app/views/channels.js"
 ],
 "正在连接：": [
 "ai/setup_status.py"
@@ -2666,6 +2808,9 @@
 "生成新密码": [
 "login page"
 ],
+"生成预设表情": [
+"app/views/media.js"
+],
 "生效日期": [
 "ai/schedule/importer.py"
 ],
@@ -2721,9 +2866,7 @@
 "ai/control_config.py"
 ],
 "画图模型": [
-"ai/control_config.py"
-],
-"画图模型：{0} · 识图模型：{1}": [
+"ai/control_config.py",
 "app/views/media.js"
 ],
 "画图测试未通过": [
@@ -2810,6 +2953,9 @@
 "空白人设": [
 "persona/templates/blank.json"
 ],
+"穿搭风格": [
+"app/views/media.js"
+],
 "立刻安排下次检查": [
 "app/views/overview.js"
 ],
@@ -2863,6 +3009,9 @@
 ],
 "类型": [
 "ai/schedule/importer.py"
+],
+"粘贴手机 Violet MCP 访问令牌": [
+"app/views/models.js"
 ],
 "系统": [
 "control.html"
@@ -3011,6 +3160,7 @@
 ],
 "自定义人设": [
 "ai/persona_templates.py",
+"app/views/persona.js",
 "wx_ilink_py/control_routes.py"
 ],
 "自定义人设已创建": [
@@ -3022,6 +3172,12 @@
 "自定义加速地址 {0}": [
 "tools/violet_sources.py"
 ],
+"自定义表情包含义": [
+"app/views/media.js"
+],
+"自定义这张表情包的含义、语气与适用场景（例如：无语叹气、开心贴贴、委屈求抱）…": [
+"app/views/media.js"
+],
 "自己做": [
 "ai/permissions.py"
 ],
@@ -3030,6 +3186,9 @@
 ],
 "自己发 QQ 动态": [
 "ai/permissions.py"
+],
+"自拍 / 生活照生成与图片/表情包理解能力": [
+"app/views/media.js"
 ],
 "自然发展（默认）": [
 "ai/control_config.py"
@@ -3074,19 +3233,16 @@
 "表情包功能": [
 "ai/control_config.py"
 ],
-"表情包已上传": [
+"表情包含义已保存": [
 "app/views/media.js"
 ],
-"表情包已更新": [
+"表情包已上传": [
 "app/views/media.js"
 ],
 "表情包库（共 {0} 张）": [
 "app/views/media.js"
 ],
 "表情包收藏": [
-"app/views/media.js"
-],
-"表情语义说明": [
 "app/views/media.js"
 ],
 "表格尺寸太大（{0}×{1}，最多 {2} 行 {3} 列）": [
@@ -3184,14 +3340,21 @@
 "设置已保存并立即生效": [
 "app/views/system.js"
 ],
+"访问令牌": [
+"app/views/models.js"
+],
 "访问令牌不对：请在手机 Violet MCP 的“安全”页点“复制”，再粘贴到这里": [
 "wx_ilink_py/phone_mcp_routes.py"
+],
+"访问令牌已配置（输入新令牌可更新）": [
+"app/views/models.js"
 ],
 "识图 / 表情包理解模型": [
 "app/views/models.js"
 ],
 "识图模型": [
-"ai/control_config.py"
+"ai/control_config.py",
+"app/views/media.js"
 ],
 "识图没有成功：看看“图片与表情包”页的识图测试": [
 "wx_ilink_py/qq_routes.py"
@@ -3222,6 +3385,9 @@
 ],
 "请先在模型服务页配置模型后再开启自由原创故事线": [
 "wx_ilink_py/persona_routes.py"
+],
+"请先粘贴手机端访问令牌": [
+"app/views/models.js"
 ],
 "请先选择图片或 GIF 表情包": [
 "app/views/media.js"
@@ -3286,6 +3452,9 @@
 "读取 MCP 状态失败（{0}）": [
 "ai/diagnostics.py"
 ],
+"读取图片文件失败": [
+"app/views/media.js"
+],
 "读取运行状态失败（{0}）": [
 "ai/diagnostics.py"
 ],
@@ -3310,6 +3479,9 @@
 ],
 "课表": [
 "wx_ilink_py/schedule_routes.py"
+],
+"课表模板已开始下载": [
+"app/views/memory.js"
 ],
 "谁都回": [
 "ai/control_config.py"
@@ -3510,8 +3682,16 @@
 "连接 Android 手机，提供亮屏/电量/位置与生活动静感知": [
 "app/views/models.js"
 ],
+"连接中": [
+"app/views/channels.js",
+"app/views/overview.js"
+],
 "连接失败（{0}）": [
 "ai/mcp_admin.py"
+],
+"连接异常": [
+"app/views/channels.js",
+"app/views/overview.js"
 ],
 "连接手机": [
 "app/views/models.js"
@@ -3554,9 +3734,6 @@
 ],
 "避免交叉回复；用过工具的回复照常发出": [
 "ai/control_config.py"
-],
-"配对 Token": [
-"app/views/models.js"
 ],
 "配对码：{0}": [
 "app/views/channels.js"
@@ -3658,6 +3835,9 @@
 ],
 "高（最慢）": [
 "ai/control_config.py"
+],
+"默认": [
+"app/views/media.js"
 ],
 "默认关闭：不自动存储手机号、身份证、银行卡、精确住址与密码": [
 "ai/control_config.py"

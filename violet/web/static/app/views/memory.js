@@ -4,7 +4,7 @@
  * Chat Import (violet-chat-export v1), Reminders, and University Class Schedule.
  */
 
-import { api, del, get, post, put } from "../core/api.js";
+import { api, del, downloadFile, get, post, put } from "../core/api.js";
 import { badge, clear, el, emptyState } from "../core/dom.js";
 import { tr } from "../core/i18n.js";
 import { setViewHeader, toast } from "../core/store.js";
@@ -18,40 +18,61 @@ export async function renderMemory(root) {
   setViewHeader("记忆与记录");
   clear(root);
 
+  let renderSeq = 0;
+  const tabDefs = [
+    ["memories", "记忆与档案"],
+    ["history", "聊天记录与导入"],
+    ["schedule", "提醒与课表"],
+  ];
+
+  const body = el("div", { className: "v-col" });
+  const tabButtons = {};
+
+  const loadSubtab = async () => {
+    const seq = ++renderSeq;
+    for (const [k, btn] of Object.entries(tabButtons)) {
+      btn.classList.toggle("is-active", k === activeSubtab);
+    }
+    const staging = el("div", { className: "v-col" });
+    if (activeSubtab === "memories") {
+      await renderMemoryLayers(staging);
+    } else if (activeSubtab === "history") {
+      await renderHistoryAndImport(staging);
+    } else {
+      await renderRemindersAndSchedule(staging);
+    }
+    if (seq !== renderSeq || !root.isConnected) return;
+    clear(body);
+    while (staging.firstChild) {
+      body.appendChild(staging.firstChild);
+    }
+    applyCascade(body, { selector: ".v-card, .v-item", stepMs: 28 });
+  };
+
   const subNav = el(
     "div",
     { className: "v-tabs" },
-    ...[
-      ["memories", "记忆与档案"],
-      ["history", "聊天记录与导入"],
-      ["schedule", "提醒与课表"],
-    ].map(([key, label]) =>
-      el(
+    ...tabDefs.map(([key, label]) => {
+      const btn = el(
         "button",
         {
           type: "button",
           className: `v-tab ${activeSubtab === key ? "is-active" : ""}`,
           onClick: () => {
+            if (activeSubtab === key) return;
             activeSubtab = key;
-            renderMemory(root);
+            loadSubtab();
           },
         },
         tr(label),
-      ),
-    ),
+      );
+      tabButtons[key] = btn;
+      return btn;
+    }),
   );
 
-  const body = el("div", { className: "v-col" });
   root.append(subNav, body);
-
-  if (activeSubtab === "memories") {
-    await renderMemoryLayers(body);
-  } else if (activeSubtab === "history") {
-    await renderHistoryAndImport(body);
-  } else {
-    await renderRemindersAndSchedule(body);
-  }
-  applyCascade(body, { selector: ".v-card, .v-item", stepMs: 28 });
+  await loadSubtab();
 }
 
 async function renderMemoryLayers(host) {
@@ -274,7 +295,7 @@ function openMemorySheet(item, reload) {
   openBottomSheet({
     title: tr("管理记忆 #{0}", item.id),
     subtitle: item.meta,
-    initialSnap: "half",
+    initialSnap: "expanded",
     renderBody: (body, { close }) => {
       const editIn = el("textarea", { className: "v-textarea", value: item.text });
       const saveBtn = el(
@@ -350,9 +371,15 @@ async function renderHistoryAndImport(host) {
         }
         uploadBtn.disabled = true;
         try {
-          const fd = new FormData();
-          fd.append("file", fileIn.files[0]);
-          const res = await api("/api/control/chat-import/upload", { method: "POST", body: fd });
+          const file = fileIn.files[0];
+          const res = await api("/api/control/chat-import/upload", {
+            method: "POST",
+            body: file,
+            headers: {
+              "X-Filename": encodeURIComponent(file.name || "chat.json"),
+              "Content-Type": file.type || "application/octet-stream",
+            },
+          });
           clear(previewBox);
           previewBox.hidden = false;
           const summary = res.summary || {};
@@ -400,24 +427,55 @@ async function renderHistoryAndImport(host) {
     tr("上传并预览"),
   );
 
-  const tplLink = el("a", { className: "v-btn v-btn-soft v-btn-sm", href: "/api/control/chat-import/template", download: "violet-chat-import-template.json" }, tr("下载标准格式模板"));
-  const exportLink = el("a", { className: "v-btn v-btn-ghost v-btn-sm", href: "/api/control/messages/export?format=json", download: "violet-chat-export.json" }, tr("导出当前记录"));
+  const runDl = async (btn, url, fallback) => {
+    btn.disabled = true;
+    try {
+      await downloadFile(url, fallback);
+    } catch (err) {
+      toast(tr("下载失败：{0}", err.message), "err");
+    } finally {
+      btn.disabled = false;
+    }
+  };
 
-  host.appendChild(
-    el(
-      "div",
-      { className: "v-card" },
-      el(
-        "div",
-        { className: "v-card-head" },
-        el("div", null, el("h3", { className: "v-card-title" }, tr("通用标准聊天记录导入")), el("p", { className: "v-card-sub" }, tr("支持 violet-chat-export v1 JSON、Violet 导出 JSON 与 JSONL，导入前可预览校验"))),
-        el("div", { className: "v-row" }, tplLink, exportLink),
-      ),
-      el("div", { className: "v-col" }, el("div", { className: "v-row" }, el("div", { style: { flex: "1", minWidth: "220px" } }, fileIn), uploadBtn), previewBox),
-    ),
+  const tplBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-soft v-btn-sm",
+      onClick: (ev) => runDl(ev.currentTarget, "/api/control/chat-import/template?download=1", "violet-chat-import-template.json"),
+    },
+    tr("下载标准格式模板"),
+  );
+  const exportBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-ghost v-btn-sm",
+      onClick: (ev) => {
+        const now = new Date();
+        const toDay = now.toISOString().slice(0, 10);
+        const fromDate = new Date(now.getTime() - 365 * 86400000);
+        const fromDay = fromDate.toISOString().slice(0, 10);
+        runDl(ev.currentTarget, `/api/control/messages/export?from=${fromDay}&to=${toDay}`, `violet-chat-${fromDay}-${toDay}.json`);
+      },
+    },
+    tr("导出当前记录"),
   );
 
-  // 2. Read-Only Chat History Browser
+  const importCard = el(
+    "div",
+    { className: "v-card" },
+    el(
+      "div",
+      { className: "v-card-head" },
+      el("div", null, el("h3", { className: "v-card-title" }, tr("通用标准聊天记录导入")), el("p", { className: "v-card-sub" }, tr("支持 violet-chat-export v1 JSON、Violet 导出 JSON 与 JSONL，导入前可预览校验"))),
+      el("div", { className: "v-row" }, tplBtn, exportBtn),
+    ),
+    el("div", { className: "v-col" }, el("div", { className: "v-row" }, el("div", { style: { flex: "1", minWidth: "220px" } }, fileIn), uploadBtn), previewBox),
+  );
+
+  // 2. Read-Only Chat History Browser (fetch BEFORE appending so both cards enter in one frame)
   const qIn = el("input", { className: "v-input", style: { maxWidth: "260px" }, placeholder: tr("按关键词搜索聊天记录…") });
   const feed = el("div", { className: "v-chat-feed" });
 
@@ -447,19 +505,19 @@ async function renderHistoryAndImport(host) {
   };
   await loadMsgs();
 
-  host.appendChild(
+  const historyCard = el(
+    "div",
+    { className: "v-card" },
     el(
       "div",
-      { className: "v-card" },
-      el(
-        "div",
-        { className: "v-card-head" },
-        el("div", null, el("h3", { className: "v-card-title" }, tr("聊天记录（只读）")), el("p", { className: "v-card-sub" }, tr("完整留存对话上下文，支持按词检索"))),
-        el("div", { className: "v-row" }, qIn, el("button", { type: "button", className: "v-btn v-btn-soft v-btn-sm", onClick: () => loadMsgs(qIn.value.trim()) }, tr("检索"))),
-      ),
-      feed,
+      { className: "v-card-head" },
+      el("div", null, el("h3", { className: "v-card-title" }, tr("聊天记录（只读）")), el("p", { className: "v-card-sub" }, tr("完整留存对话上下文，支持按词检索"))),
+      el("div", { className: "v-row" }, qIn, el("button", { type: "button", className: "v-btn v-btn-soft v-btn-sm", onClick: () => loadMsgs(qIn.value.trim()) }, tr("检索"))),
     ),
+    feed,
   );
+
+  host.append(importCard, historyCard);
 }
 
 async function renderRemindersAndSchedule(host) {
@@ -504,10 +562,31 @@ async function renderRemindersAndSchedule(host) {
     remList.appendChild(emptyState(tr("暂无待触发的提醒或约定")));
   }
 
+  const dlTemplate = async (btn, kind, fallbackName) => {
+    btn.disabled = true;
+    try {
+      await downloadFile(`/api/control/schedule/template/${kind}`, fallbackName);
+      toast(tr("课表模板已开始下载"), "ok");
+    } catch (err) {
+      toast(tr("下载课表模板失败：{0}", err.message), "err");
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  const termBadge = (t) => {
+    const st = String(t.state || (t.active ? "active" : "archived")).toLowerCase();
+    if (st === "active") return badge(tr("当前学期"), "ok");
+    if (st === "upcoming") return badge(tr("即将开始"), "accent");
+    if (st === "past") return badge(tr("已结束"));
+    return badge(tr("已归档"));
+  };
+
   const terms = (schedData && schedData.terms) || [];
   const termList = el("div", { className: "v-list" });
   if (terms.length) {
     for (const t of terms) {
+      const courseMeta = t.courses != null ? ` · ${tr("{0} 门课", t.courses)}` : "";
       termList.appendChild(
         el(
           "div",
@@ -516,9 +595,32 @@ async function renderRemindersAndSchedule(host) {
             "div",
             { className: "v-item-main" },
             el("div", { className: "v-item-title" }, t.name || tr("学期 #{0}", t.id)),
-            el("div", { className: "v-item-meta" }, `${t.start_date || ""} ~ ${t.end_date || ""}`),
+            el("div", { className: "v-item-meta" }, `${t.start_date || ""} ~ ${t.end_date || ""}${courseMeta}`),
           ),
-          badge(t.active ? tr("当前学期") : tr("已归档"), t.active ? "ok" : ""),
+          el(
+            "div",
+            { className: "v-row" },
+            termBadge(t),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "v-btn v-btn-ghost v-btn-sm",
+                onClick: async (ev) => {
+                  const btn = ev.currentTarget;
+                  btn.disabled = true;
+                  try {
+                    await downloadFile(`/api/control/schedule/export?term_id=${t.id}&format=json`, `violet-schedule-term${t.id}.json`);
+                  } catch (err) {
+                    toast(tr("导出失败：{0}", err.message), "err");
+                  } finally {
+                    btn.disabled = false;
+                  }
+                },
+              },
+              tr("导出"),
+            ),
+          ),
         ),
       );
     }
@@ -538,7 +640,28 @@ async function renderRemindersAndSchedule(host) {
           "div",
           { className: "v-card-head" },
           el("h3", { className: "v-card-title" }, tr("高校课表")),
-          el("a", { className: "v-btn v-btn-soft v-btn-sm", href: "/api/control/schedule/template/json", download: "schedule-template.json" }, tr("下载课表模板")),
+          el(
+            "div",
+            { className: "v-row" },
+            el(
+              "button",
+              {
+                type: "button",
+                className: "v-btn v-btn-soft v-btn-sm",
+                onClick: (ev) => dlTemplate(ev.currentTarget, "json", "schedule_template.json"),
+              },
+              tr("下载 JSON 模板"),
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "v-btn v-btn-ghost v-btn-sm",
+                onClick: (ev) => dlTemplate(ev.currentTarget, "csv", "schedule_template.csv"),
+              },
+              tr("CSV 模板"),
+            ),
+          ),
         ),
         termList,
       ),

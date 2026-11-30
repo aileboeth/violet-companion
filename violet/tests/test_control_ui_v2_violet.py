@@ -60,3 +60,39 @@ def test_control_page_serves_v2_shell_inlined_css_and_bilingual_script(tmp_path,
     # Static ESM entrypoint & motion module are served cleanly
     assert c.get("/static/app/main.js").status_code == 200
     assert c.get("/static/app/motion/chart.js").status_code == 200
+
+
+def test_control_ui_v2_bugfix_contracts():
+    """Guard against regressions of v0.7.84 Control Center 2.0 UI/API schema bugs."""
+    css = (APP_JS_DIR / "app.css").read_text(encoding="utf-8")
+    # 2-col grids stretch equal-height cards; no top-jagged align-items: start
+    assert ".v-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }" in css
+    assert ".v-card-foot" in css
+
+    sheet = (APP_JS_DIR / "motion" / "sheet.js").read_text(encoding="utf-8")
+    assert 'initialSnap = "expanded"' in sheet
+    assert "paddingBottom" in sheet
+
+    persona = (APP_JS_DIR / "views" / "persona.js").read_text(encoding="utf-8")
+    assert "tplData.current.template" in persona
+
+    channels = (APP_JS_DIR / "views" / "channels.js").read_text(encoding="utf-8")
+    assert "login.logged_in" in channels
+    assert "wechatMerged" in channels
+    assert 'get(`/api/control/qq/screen' in channels
+
+    memory = (APP_JS_DIR / "views" / "memory.js").read_text(encoding="utf-8")
+    assert "downloadFile" in memory
+    assert "t.state" in memory
+    assert "X-Filename" in memory
+    assert "/api/control/chat-import/template?download=1" in memory
+
+    media = (APP_JS_DIR / "views" / "media.js").read_text(encoding="utf-8")
+    assert "describe: true" in media
+    assert "readAsDataURL" in media
+    assert 'put("/api/images/visual-profile", { patch' in media
+
+    models = (APP_JS_DIR / "views" / "models.js").read_text(encoding="utf-8")
+    assert "health.device_connected" in models
+    assert "relay.device_url" in models
+
