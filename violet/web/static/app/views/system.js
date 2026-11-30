@@ -31,9 +31,9 @@ export async function renderSystem(root) {
     }
     const staging = el("div", { className: "v-col" });
     if (activeSub === "settings") {
-      await renderSettingsEditor(staging);
+      await renderSettingsEditor(staging, loadSub);
     } else if (activeSub === "maintenance") {
-      await renderMaintenance(staging);
+      await renderMaintenance(staging, loadSub);
     } else {
       await renderLogsAndDiag(staging);
     }
@@ -77,7 +77,7 @@ export async function renderSystem(root) {
   await loadSub();
 }
 
-async function renderSettingsEditor(host) {
+async function renderSettingsEditor(host, reload) {
   let data = null;
   try {
     data = await get("/api/control/settings");
@@ -101,14 +101,14 @@ async function renderSettingsEditor(host) {
           const restartCount = (res.needs_restart || []).length;
           toast(restartCount ? tr("已保存，其中 {0} 项需重启后生效", restartCount) : tr("设置已保存并立即生效"), "ok");
           setPendingSettings({});
-          renderSettingsEditor(clear(host));
+          reload();
         } catch (err) {
           toast(err.message, "err");
         }
       },
       onDiscard: () => {
         setPendingSettings({});
-        renderSettingsEditor(clear(host));
+        reload();
       },
     });
   };
@@ -155,7 +155,7 @@ async function renderSettingsEditor(host) {
     {
       type: "button",
       className: "v-btn v-btn-ghost v-btn-sm",
-      onClick: () => openHistorySheet(() => renderSettingsEditor(clear(host))),
+      onClick: () => openHistorySheet(reload),
     },
     tr("修改历史与回滚"),
   );
@@ -300,7 +300,7 @@ function openHistorySheet(reload) {
   });
 }
 
-async function renderMaintenance(host) {
+async function renderMaintenance(host, reload) {
   const [legacy, upd] = await Promise.all([
     get("/api/control/maintenance/legacy-tables").catch(() => null),
     get("/api/control/update").catch(() => null),
@@ -340,7 +340,7 @@ async function renderMaintenance(host) {
           if (res.reclaimed_bytes) {
             toast(tr("回收磁盘空间 {0} KB", Math.round(res.reclaimed_bytes / 1024)), "ok");
           }
-          renderMaintenance(clear(host));
+          reload();
         } catch (err) {
           toast(err.message, "err");
         } finally {

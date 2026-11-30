@@ -176,8 +176,8 @@ def content_box(pixels: bytes, width: int, height: int) -> tuple[int, int, int, 
     empty_rows = [(pixels[(mid + p) * stride:(mid + p) * stride + 8] * ((width + 1) // 2))[:stride] for p in (0, 1)]
     step = CHUNK * 4
     chunks = (width + CHUNK - 1) // CHUNK
-    x0 = y0 = None
-    x1 = y1 = 0
+    row_runs: list[tuple[int, list[tuple[int, int]]]] = []
+    max_run_chunks = 0
     for y in range(height):
         row = pixels[y * stride:(y + 1) * stride]
         empty_row = empty_rows[(y - mid) % 2]
@@ -186,7 +186,31 @@ def content_box(pixels: bytes, width: int, height: int) -> tuple[int, int, int, 
         hits = [c for c in range(chunks) if row[c * step:(c + 1) * step] != empty_row[c * step:(c + 1) * step]]
         if not hits or len(hits) > chunks * 0.9:
             continue
-        left, right = hits[0] * CHUNK, min(width, (hits[-1] + 1) * CHUNK)
+        # Split non-empty chunks into contiguous horizontal runs (tolerance: 1 empty chunk gap)
+        runs: list[tuple[int, int]] = []
+        r0 = r1 = hits[0]
+        for c in hits[1:]:
+            if c <= r1 + 2:
+                r1 = c
+            else:
+                runs.append((r0, r1))
+                r0 = r1 = c
+        runs.append((r0, r1))
+        for a, b in runs:
+            max_run_chunks = max(max_run_chunks, b - a + 1)
+        row_runs.append((y, runs))
+    if not row_runs:
+        return 0, 0, width, height
+    # On real desktops (>=200px) with a real window (>=6 chunks wide), drop tiny stray X11 cursor islands (<=2 chunks)
+    # so a mouse cursor stranded on the black background never stretches the crop and shrinks the QQ QR window.
+    min_run = 3 if (width >= 200 and height >= 200 and max_run_chunks >= 6) else 1
+    x0 = y0 = None
+    x1 = y1 = 0
+    for y, runs in row_runs:
+        kept = [(a, b) for a, b in runs if (b - a + 1) >= min_run]
+        if not kept:
+            continue
+        left, right = kept[0][0] * CHUNK, min(width, (kept[-1][1] + 1) * CHUNK)
         x0 = left if x0 is None else min(x0, left)
         x1 = max(x1, right)
         y0 = y if y0 is None else y0

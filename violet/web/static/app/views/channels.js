@@ -247,6 +247,7 @@ function buildQQHeroCard(qq, reload) {
       tr(label),
     );
 
+  let stopScreen = null;
   const screenBtn = el(
     "button",
     {
@@ -254,7 +255,13 @@ function buildQQHeroCard(qq, reload) {
       className: "v-btn v-btn-primary v-btn-sm",
       onClick: () => {
         screenWrap.hidden = !screenWrap.hidden;
-        if (!screenWrap.hidden) renderQQScreen(screenWrap);
+        if (!screenWrap.hidden) {
+          if (stopScreen) stopScreen();
+          stopScreen = renderQQScreen(screenWrap, reload);
+        } else if (stopScreen) {
+          stopScreen();
+          stopScreen = null;
+        }
       },
     },
     tr("登录画面"),
@@ -262,7 +269,7 @@ function buildQQHeroCard(qq, reload) {
 
   return el(
     "section",
-    { className: "v-card v-card-featured", dataset: { tilt: "1" } },
+    { className: "v-card v-card-featured" },
     el(
       "div",
       { className: "v-row-between" },
@@ -296,59 +303,165 @@ function buildQQHeroCard(qq, reload) {
   );
 }
 
-async function renderQQScreen(host) {
+function renderQQScreen(host, reloadChannels) {
   clear(host);
+  let stopped = false;
+  let fullDesktop = false;
+  let autoPoll = true;
+  let loading = false;
+  let shotMeta = null;
+  let pollTimer = null;
+  const pendingTimers = new Set();
+
+  const schedule = (fn, ms) => {
+    const id = window.setTimeout(() => {
+      pendingTimers.delete(id);
+      if (!stopped && host.isConnected && !host.hidden) fn();
+    }, ms);
+    pendingTimers.add(id);
+  };
+
+  const cleanup = () => {
+    stopped = true;
+    if (pollTimer) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    for (const id of pendingTimers) window.clearTimeout(id);
+    pendingTimers.clear();
+  };
+
   const statusEl = el("span", { className: "v-help" }, tr("正在获取登录画面…"));
   const img = el("img", {
     className: "v-screen-img",
     alt: tr("QQ 登录画面"),
     hidden: true,
+    draggable: false,
   });
-  let shotMeta = null;
+  const stage = el("div", { className: "v-screen-stage" }, img);
 
-  const loadShot = async () => {
-    statusEl.textContent = tr("正在刷新画面…");
+  const loadShot = async (silent = false) => {
+    if (stopped || !host.isConnected || host.hidden || loading) return;
+    loading = true;
+    if (!silent) statusEl.textContent = tr("正在刷新画面…");
     try {
-      const shot = await get(`/api/control/qq/screen?t=${Date.now()}`);
+      const q = fullDesktop ? `full=1&t=${Date.now()}` : `t=${Date.now()}`;
+      const shot = await get(`/api/control/qq/screen?${q}`);
+      if (stopped || !host.isConnected) return;
       if (shot && shot.image) {
         shotMeta = shot;
         img.src = shot.image;
         img.hidden = false;
-        statusEl.textContent = tr("点击画面即可远程操作");
+        statusEl.textContent = tr("直接点击画面中的按钮即可远程操作（如“刷新”二维码）");
       } else {
         statusEl.textContent = tr("暂时无法读取 QQ 画面");
       }
     } catch (err) {
-      statusEl.textContent = err.message;
+      if (!stopped) statusEl.textContent = err.message;
+    } finally {
+      loading = false;
+    }
+  };
+
+  const checkLoggedIn = async () => {
+    if (stopped || !host.isConnected || host.hidden) return;
+    try {
+      const qqNow = await get("/api/control/qq").catch(() => null);
+      if (qqNow && qqNow.login && qqNow.login.logged_in) {
+        cleanup();
+        toast(tr("QQ 已登录成功"), "ok");
+        if (typeof reloadChannels === "function") reloadChannels();
+      }
+    } catch {
+      // ignore transient poll error
     }
   };
 
   img.addEventListener("click", async (ev) => {
+    if (!shotMeta) return;
     const r = img.getBoundingClientRect();
-    const ox = (shotMeta && shotMeta.offset_x) || 0;
-    const oy = (shotMeta && shotMeta.offset_y) || 0;
-    const w = (shotMeta && shotMeta.width) || img.naturalWidth || r.width;
-    const h = (shotMeta && shotMeta.height) || img.naturalHeight || r.height;
-    const x = Math.round(ox + ((ev.clientX - r.left) / r.width) * w);
-    const y = Math.round(oy + ((ev.clientY - r.top) / r.height) * h);
+    const cw = img.clientWidth || r.width || 1;
+    const ch = img.clientHeight || r.height || 1;
+    const relX = Number.isFinite(ev.offsetX) ? ev.offsetX : (ev.clientX - r.left);
+    const relY = Number.isFinite(ev.offsetY) ? ev.offsetY : (ev.clientY - r.top);
+    const normX = Math.max(0, Math.min(1, relX / cw));
+    const normY = Math.max(0, Math.min(1, relY / ch));
+
+    // Visual click feedback pulse at exact clicked point
+    const pulse = el("span", {
+      className: "v-screen-pulse",
+      style: { left: `${Math.round(normX * 1000) / 10}%`, top: `${Math.round(normY * 1000) / 10}%` },
+    });
+    stage.appendChild(pulse);
+    schedule(() => pulse.remove(), 600);
+
+    // vnc.screenshot() returns cropped box origin in `x` / `y` (not offset_x / offset_y)
+    const ox = Number(shotMeta.x != null ? shotMeta.x : (shotMeta.offset_x || 0));
+    const oy = Number(shotMeta.y != null ? shotMeta.y : (shotMeta.offset_y || 0));
+    const w = Number(shotMeta.width || img.naturalWidth || cw);
+    const h = Number(shotMeta.height || img.naturalHeight || ch);
+    const x = Math.round(ox + normX * w);
+    const y = Math.round(oy + normY * h);
+
+    statusEl.textContent = tr("已点击 ({0}, {1})，正在同步画面…", x, y);
     try {
       await post("/api/control/qq/click", { x, y });
-      window.setTimeout(loadShot, 450);
+      schedule(() => loadShot(true), 550);
+      schedule(() => loadShot(true), 1800);
     } catch (err) {
       toast(err.message, "err");
+      statusEl.textContent = err.message;
     }
   });
+
   const refreshBtn = el(
     "button",
     {
       type: "button",
       className: "v-btn v-btn-soft v-btn-sm",
-      onClick: loadShot,
+      onClick: () => loadShot(false),
     },
     tr("刷新画面"),
   );
-  host.append(el("div", { className: "v-col" }, el("div", { className: "v-row" }, refreshBtn, statusEl), img));
-  await loadShot();
+  const fullBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-ghost v-btn-sm",
+      onClick: () => {
+        fullDesktop = !fullDesktop;
+        fullBtn.textContent = fullDesktop ? tr("仅看 QQ 窗口") : tr("显示完整桌面");
+        loadShot(false);
+      },
+    },
+    tr("显示完整桌面"),
+  );
+  const autoBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "v-btn v-btn-ghost v-btn-sm",
+      onClick: () => {
+        autoPoll = !autoPoll;
+        autoBtn.textContent = autoPoll ? tr("自动刷新：开") : tr("自动刷新：关");
+      },
+    },
+    tr("自动刷新：开"),
+  );
+
+  host.append(el("div", { className: "v-col" }, el("div", { className: "v-row" }, refreshBtn, fullBtn, autoBtn, statusEl), stage));
+  loadShot(false);
+  pollTimer = window.setInterval(() => {
+    if (stopped || !host.isConnected || host.hidden) {
+      cleanup();
+      return;
+    }
+    if (autoPoll) {
+      loadShot(true);
+      checkLoggedIn();
+    }
+  }, 3200);
+  return cleanup;
 }
 
 function buildWeChatCard(wx, reload) {

@@ -471,9 +471,24 @@ html[data-theme="light"] .v-card-featured::after { opacity: 0.24; }
   border: 1px solid var(--v-border); font-family: var(--v-mono); font-size: 12px;
   overflow-x: auto; white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto;
 }
+.v-screen-stage {
+  position: relative; display: inline-block; max-width: 100%; border-radius: 14px;
+  overflow: hidden; border: 1px solid var(--v-border-strong); background: #0d0d14;
+  line-height: 0; align-self: flex-start;
+}
 .v-screen-img {
-  width: 100%; max-width: 480px; border-radius: 14px; border: 1px solid var(--v-border-strong);
-  cursor: crosshair; display: block;
+  width: auto; max-width: min(100%, 760px); max-height: 640px; height: auto;
+  cursor: pointer; display: block; user-select: none; -webkit-user-drag: none;
+}
+.v-screen-pulse {
+  position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px;
+  border-radius: 50%; border: 2px solid #fff; background: rgba(139, 92, 246, 0.55);
+  box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.25); pointer-events: none;
+  animation: v-screen-tap 550ms ease-out forwards;
+}
+@keyframes v-screen-tap {
+  0% { transform: scale(0.45); opacity: 1; }
+  100% { transform: scale(1.65); opacity: 0; }
 }
 .v-qr-img { width: 220px; height: 220px; border-radius: 14px; background: #fff; padding: 8px; display: block; }
 

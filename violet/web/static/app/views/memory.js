@@ -35,11 +35,11 @@ export async function renderMemory(root) {
     }
     const staging = el("div", { className: "v-col" });
     if (activeSubtab === "memories") {
-      await renderMemoryLayers(staging);
+      await renderMemoryLayers(staging, loadSubtab);
     } else if (activeSubtab === "history") {
-      await renderHistoryAndImport(staging);
+      await renderHistoryAndImport(staging, loadSubtab);
     } else {
-      await renderRemindersAndSchedule(staging);
+      await renderRemindersAndSchedule(staging, loadSubtab);
     }
     if (seq !== renderSeq || !root.isConnected) return;
     clear(body);
@@ -75,7 +75,7 @@ export async function renderMemory(root) {
   await loadSubtab();
 }
 
-async function renderMemoryLayers(host) {
+async function renderMemoryLayers(host, reload) {
   let profile = null;
   let mems = null;
   try {
@@ -119,7 +119,7 @@ async function renderMemoryLayers(host) {
               onClick: async () => {
                 await del(`/api/profile/facts/${f.id}`);
                 toast(tr("已删除档案事实"), "ok");
-                renderMemoryLayers(clear(host));
+                reload();
               },
             },
             tr("删除"),
@@ -153,7 +153,7 @@ async function renderMemoryLayers(host) {
               onClick: async () => {
                 await del(`/api/profile/preferences/${encodeURIComponent(pKey)}`);
                 toast(tr("已清除偏好"), "ok");
-                renderMemoryLayers(clear(host));
+                reload();
               },
             },
             tr("移除"),
@@ -188,7 +188,7 @@ async function renderMemoryLayers(host) {
                   await post("/api/profile/facts", { key: keyIn.value.trim() || "other", value: valIn.value.trim() });
                   toast(tr("已添加档案事实"), "ok");
                   close();
-                  renderMemoryLayers(clear(host));
+                  reload();
                 },
               },
               tr("保存"),
@@ -355,7 +355,7 @@ function openMemorySheet(item, reload) {
   });
 }
 
-async function renderHistoryAndImport(host) {
+async function renderHistoryAndImport(host, reload) {
   // 1. Generic Standard Chat Import Card (violet-chat-export v1)
   const fileIn = el("input", { type: "file", accept: ".json,.jsonl,application/json,text/plain", className: "v-input" });
   const previewBox = el("div", { className: "v-col", hidden: true });
@@ -394,7 +394,7 @@ async function renderHistoryAndImport(host) {
                   const out = await post(`/api/control/chat-import/${res.token}/commit`, { confirm: true, include_memories: true });
                   toast(tr("导入完成：消息 {0} 条，记忆 {1} 条", out.imported_messages || 0, out.imported_memories || 0), "ok");
                   previewBox.hidden = true;
-                  renderHistoryAndImport(clear(host));
+                  reload();
                 } catch (err) {
                   toast(err.message, "err");
                 } finally {
@@ -520,7 +520,7 @@ async function renderHistoryAndImport(host) {
   host.append(importCard, historyCard);
 }
 
-async function renderRemindersAndSchedule(host) {
+async function renderRemindersAndSchedule(host, reload) {
   const [remData, schedData] = await Promise.all([
     get("/api/control/reminders").catch(() => null),
     get("/api/control/schedule").catch(() => null),
@@ -549,7 +549,7 @@ async function renderRemindersAndSchedule(host) {
                   onClick: async () => {
                     await post(`/api/control/reminders/${r.id}/cancel`, {});
                     toast(tr("已取消提醒"), "ok");
-                    renderRemindersAndSchedule(clear(host));
+                    reload();
                   },
                 },
                 tr("取消"),

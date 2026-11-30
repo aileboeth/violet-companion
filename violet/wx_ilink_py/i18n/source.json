@@ -109,6 +109,9 @@
 "QQ 已在线": [
 "app/views/channels.js"
 ],
+"QQ 已登录成功": [
+"app/views/channels.js"
+],
 "QQ 收藏导入": [
 "ai/stickers.py"
 ],
@@ -549,6 +552,9 @@
 ],
 "仅拦极端自伤": [
 "ai/control_config.py"
+],
+"仅看 QQ 窗口": [
+"app/views/channels.js"
 ],
 "仅看常用项": [
 "app/views/system.js"
@@ -1591,6 +1597,9 @@
 "已清除偏好": [
 "app/views/memory.js"
 ],
+"已点击 ({0}, {1})，正在同步画面…": [
+"app/views/channels.js"
+],
 "已生成说说草稿：{0}": [
 "app/views/channels.js"
 ],
@@ -2189,6 +2198,9 @@
 "显示名称": [
 "app/views/channels.js"
 ],
+"显示完整桌面": [
+"app/views/channels.js"
+],
 "智能混合双层（推荐）": [
 "ai/control_config.py"
 ],
@@ -2775,9 +2787,6 @@
 "点击查看日志排查": [
 "app/views/overview.js"
 ],
-"点击画面即可远程操作": [
-"app/views/channels.js"
-],
 "点击缩略图平滑缩放至详情预览": [
 "app/views/media.js"
 ],
@@ -2918,6 +2927,9 @@
 "app/core/api.js"
 ],
 "登录画面": [
+"app/views/channels.js"
+],
+"直接点击画面中的按钮即可远程操作（如“刷新”二维码）": [
 "app/views/channels.js"
 ],
 "直接粘贴你的整段角色设定提示词…": [
@@ -3135,6 +3147,12 @@
 "wx_ilink_py/control_routes.py"
 ],
 "自主决定": [
+"app/views/channels.js"
+],
+"自动刷新：关": [
+"app/views/channels.js"
+],
+"自动刷新：开": [
 "app/views/channels.js"
 ],
 "自动收藏或批量识别时的初筛方式；管理员手动上传与启用始终放行": [

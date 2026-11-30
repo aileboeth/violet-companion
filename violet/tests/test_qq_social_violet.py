@@ -455,6 +455,24 @@ def test_vnc_wrong_password_and_nothing_listening():
     assert vnc.content_box(bytes(px), w, h) == (32 - 12, 0, 64, 9 + 12)
 
 
+def test_vnc_content_box_ignores_stray_cursor_on_real_desktop():
+    """A stray 16x16 white cursor on the far left must not stretch the crop box away from the QQ window."""
+    from ai.channels import vnc
+    w, h = 640, 480
+    px = bytearray(w * h * 4)
+    # Stray 12x12 X11 cursor at left edge (x=18..30, y=220..232)
+    for y in range(220, 232):
+        px[(y * w + 18) * 4:(y * w + 30) * 4] = b"\xff\xff\xff\x00" * 12
+    # Actual QQ login window (x=320..560, y=80..400)
+    for y in range(80, 400):
+        px[(y * w + 320) * 4:(y * w + 560) * 4] = b"\xf8\xf8\xf8\x00" * 240
+    x0, y0, x1, y1 = vnc.content_box(bytes(px), w, h)
+    assert x0 == 320 - 12
+    assert x1 == 560 + 12
+    assert y0 == 80 - 12
+    assert y1 == 400 + 12
+
+
 def test_qq_screen_and_click_routes(admin, tmp_path, monkeypatch):
     from ai import root_tasks
     from ai.channels import vnc

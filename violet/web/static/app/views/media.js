@@ -39,9 +39,9 @@ export async function renderMedia(root) {
     }
     const staging = el("div", { className: "v-col" });
     if (activeSub === "stickers") {
-      await renderStickers(staging);
+      await renderStickers(staging, loadSub);
     } else {
-      await renderImages(staging);
+      await renderImages(staging, loadSub);
     }
     if (seq !== renderSeq || !root.isConnected) return;
     clear(host);
@@ -81,7 +81,7 @@ export async function renderMedia(root) {
   await loadSub();
 }
 
-async function renderStickers(host) {
+async function renderStickers(host, reload) {
   let data = null;
   try {
     data = await get("/api/control/stickers");
@@ -107,7 +107,7 @@ async function renderStickers(host) {
           const dataUrl = await readFileAsDataUrl(fileIn.files[0]);
           await post("/api/control/stickers", { data: dataUrl });
           toast(tr("表情包已上传"), "ok");
-          renderStickers(clear(host));
+          reload();
         } catch (err) {
           toast(err.message, "err");
         } finally {
@@ -127,7 +127,7 @@ async function renderStickers(host) {
         try {
           await post("/api/control/stickers/import-qq", {});
           toast(tr("已触发 QQ 表情同步"), "ok");
-          renderStickers(clear(host));
+          reload();
         } catch (err) {
           toast(err.message, "err");
         } finally {
@@ -176,7 +176,7 @@ async function renderStickers(host) {
                 "article",
                 {
                   className: "v-media-card",
-                  onClick: () => openStickerSheet(s, () => renderStickers(clear(host))),
+                  onClick: () => openStickerSheet(s, reload),
                 },
                 el("img", { className: "v-media-thumb", src: `/api/control/stickers/${s.id}/file`, alt: s.description || `#${s.id}`, loading: "lazy" }),
                 el("div", { className: "v-media-cap", title: s.description || "" }, s.description || tr("未填写说明")),
@@ -284,7 +284,7 @@ function openStickerSheet(sticker, reload) {
   });
 }
 
-async function renderImages(host) {
+async function renderImages(host, reload) {
   let panel = null;
   let assets = null;
   let vprof = null;
@@ -312,7 +312,7 @@ async function renderImages(host) {
         try {
           const r = await post("/api/images/panel/test-generate", { confirm_paid: true });
           toast(r.passed ? tr("画图测试通过") : tr("画图测试未通过"), r.passed ? "ok" : "err");
-          renderImages(clear(host));
+          reload();
         } catch (err) {
           toast(err.message, "err");
         } finally {
@@ -490,7 +490,7 @@ async function renderImages(host) {
                                     await del(`/api/images/assets/${a.id}`);
                                     toast(tr("已删除图片"), "ok");
                                     close();
-                                    renderImages(clear(host));
+                                    reload();
                                   },
                                 },
                                 tr("删除图片"),

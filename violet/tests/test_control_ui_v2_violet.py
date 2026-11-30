@@ -80,6 +80,7 @@ def test_control_ui_v2_bugfix_contracts():
     assert "login.logged_in" in channels
     assert "wechatMerged" in channels
     assert 'get(`/api/control/qq/screen' in channels
+    assert "shotMeta.x" in channels and "shotMeta.y" in channels
 
     memory = (APP_JS_DIR / "views" / "memory.js").read_text(encoding="utf-8")
     assert "downloadFile" in memory
@@ -95,4 +96,17 @@ def test_control_ui_v2_bugfix_contracts():
     models = (APP_JS_DIR / "views" / "models.js").read_text(encoding="utf-8")
     assert "health.device_connected" in models
     assert "relay.device_url" in models
+
+    # Sub-tab views using staging nodes must never reload into detached clear(host)
+    for view_name in ("media.js", "memory.js", "system.js"):
+        src = (APP_JS_DIR / "views" / view_name).read_text(encoding="utf-8")
+        assert "clear(host)" not in src or view_name == "media.js" and src.count("clear(host)") == 1
+        assert "renderStickers(clear(" not in src
+        assert "renderImages(clear(" not in src
+        assert "renderMemoryLayers(clear(" not in src
+        assert "renderHistoryAndImport(clear(" not in src
+        assert "renderRemindersAndSchedule(clear(" not in src
+        assert "renderSettingsEditor(clear(" not in src
+        assert "renderMaintenance(clear(" not in src
+
 
