@@ -238,14 +238,15 @@ def test_legacy_sort_web_header_standing_effective_deadline_and_cache_keys(isola
     )
     assert not any(s.startswith("【你的生活状态") for s in pkt_story.sections)
 
-    # 7b. allowed_life_events empty -> zero shareable=false chores leaked; anti-filler [NO_REPLY] note shown
+    # 7b. allowed_life_events empty -> zero shareable=false chores leaked; neutral honesty note (no [NO_REPLY] push)
     pkt_empty = ContextEngine(violetdb).build(
         "proactive", "[proactive event]",
         {"event_context": {"conversation_state": {"allowed_life_events": []}}},
     )
     life_empty = next(s for s in pkt_empty.sections if s.startswith("【你的生活状态"))
     assert "玄关乱放的鞋" not in life_empty and "旧书签的诗集" not in life_empty
-    assert "严禁照抄原句或报流水账" in life_empty and "[NO_REPLY]" in life_empty
+    assert "严禁照抄原句或报流水账" in life_empty and "[NO_REPLY]" not in life_empty
+    assert "别现编已发生过的经历" in life_empty
 
     # 7c. allowed_life_events populated -> ONLY allowed event rendered, never shareable=false chore
     pkt_allow = ContextEngine(violetdb).build(

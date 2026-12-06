@@ -237,6 +237,8 @@ def apply(kwargs: dict[str, Any]) -> dict[str, Any]:
     for name in EXTRA_PARAMS:
         if name in out and (name not in allowed or (model, name) in _REFUSED):
             out.pop(name)
+    if out.get("reasoning_effort") == "minimal" and (model, "reasoning_effort:minimal") in _REFUSED:
+        out["reasoning_effort"] = "low"
     policy_extra_body = policy.get("extra_body")
     if isinstance(policy_extra_body, dict) and policy_extra_body:
         out["extra_body"] = {**policy_extra_body, **(out.get("extra_body") or {})}
@@ -405,38 +407,57 @@ def _cache_hints(out: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_OTHER_NAMED_FIELDS = (
+    "stream_options", "include_usage", "tool_choice", "tools", "response_format",
+    "max_tokens", "max_completion_tokens", "temperature", "top_p", "seed", "stop",
+)
+
+
 def _refused_field(exc: Exception, request: dict[str, Any]) -> str | None:
-    """The cache/extra field a relay refused (HTTP 400 naming it), else None."""
+    """The cache/extra field a relay refused (HTTP 400/422 naming it), else None."""
     status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
     if status not in (400, 422):
         return None
     text = str(exc).lower()
+    names_other = any(field in text for field in _OTHER_NAMED_FIELDS)
+    if "reasoning_effort" in request:
+        effort_val = str(request.get("reasoning_effort") or "").strip().lower()
+        if effort_val == "minimal" and (
+            ("minimal" in text and any(tok in text for tok in ("reasoning", "effort", "invalid", "unsupported", "enum", "allowed", "one of")))
+            or ("reasoning_effort" in text and any(tok in text for tok in ("invalid", "enum", "allowed", "one of")))
+        ):
+            return "reasoning_effort:minimal"
+        if "reasoning_effort" in text:
+            return "reasoning_effort"
     if "prompt_cache_key" in (request.get("extra_body") or {}) and (
-        "prompt_cache_key" in text or "extra inputs" in text or "unrecognized" in text or "unknown field" in text
+        "prompt_cache_key" in text
+        or (not names_other and ("extra inputs" in text or "unrecognized" in text or "unknown field" in text))
     ):
         return "prompt_cache_key"
-    if "reasoning_effort" in request and (
-        "reasoning_effort" in text or "unsupported parameter" in text or "unknown field" in text
+    if "reasoning_effort" in request and not names_other and (
+        "unsupported parameter" in text or "unknown field" in text or "unrecognized" in text or "extra inputs" in text
     ):
         return "reasoning_effort"
     sent_marks = any(isinstance(m, dict) and isinstance(m.get("content"), list) and
                      any(isinstance(p, dict) and "cache_control" in p for p in m["content"])
                      for m in request.get("messages") or [])
-    if sent_marks and ("cache_control" in text or "content" in text):
+    if sent_marks and ("cache_control" in text or (not names_other and "content" in text)):
         return "cache_control"
     return None
 
 
 def create(client, kwargs: dict[str, Any]):
-    """client.chat.completions.create with the model's policy and the cache hints; a refused hint is dropped for
-    good and the call made once more without it."""
-    request = apply(kwargs)
-    try:
-        return client.chat.completions.create(**request)
-    except Exception as exc:
-        refused = _refused_field(exc, request)
-        if refused is None:
-            raise
-        _REFUSED.add((str(request.get("model") or ""), refused))
-        logger.warning("model %s: the relay refused %s; it is not sent any more", request.get("model"), refused)
-        return client.chat.completions.create(**apply(kwargs))
+    """client.chat.completions.create with the model's policy and the cache hints; refused hints are downgraded
+    (minimal -> low) or dropped for good and the call retried cleanly without them."""
+    for _ in range(4):
+        request = apply(kwargs)
+        try:
+            return client.chat.completions.create(**request)
+        except Exception as exc:
+            refused = _refused_field(exc, request)
+            model_key = (str(request.get("model") or ""), refused or "")
+            if refused is None or model_key in _REFUSED:
+                raise
+            _REFUSED.add(model_key)
+            logger.warning("model %s: the relay refused %s; it is not sent any more", request.get("model"), refused)
+    return client.chat.completions.create(**apply(kwargs))

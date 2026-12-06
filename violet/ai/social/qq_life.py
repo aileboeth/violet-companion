@@ -183,9 +183,17 @@ def signature(db, adapter) -> str | None:
     return text
 
 
+def enabled() -> bool:
+    """Master gate: qq_life never runs when VIOLET_SOCIAL_ENABLED is off."""
+    from ai.social.engine import social_enabled
+    return social_enabled()
+
+
 def tick(runtime, rng: random.Random | None = None) -> dict[str, Any] | None:
     """One background round. Never raises."""
     try:
+        if not enabled():
+            return None
         from ai import permissions
         touches, sign = permissions.level("qq_touches") == "self", permissions.level("qq_signature") == "self"
         if not touches and not sign:

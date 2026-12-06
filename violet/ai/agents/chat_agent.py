@@ -73,7 +73,9 @@ PROACTIVE_REQUEST = (
     "现在对方没发新消息，这次由你自己决定要不要主动联系对方（系统定时唤醒，不是对方说的话）。"
     "结合上面的背景、你的生活日常、手机状态和最近聊天：如果此刻有自然想说的话，直接写出要发的消息；"
     "每条消息单独占一行，纯文本，不要 JSON 或 Markdown。"
-    "像平时随手发一条消息，短、具体、自然，通常 1 到 2 条；不用每次都提问，也不说“吃了吗 / 在干嘛 / 我一直在 / 陪着你 / 想聊会儿吗”这类空洞套话。"
+    "像平时随手发一条消息，短、具体、自然，通常 1 到 2 条；不用每次都提问，也不说“吃了吗 / 在干嘛 / 我一直在 / 陪着你 / 想聊会儿吗”这类空洞套话，"
+    "严禁用“早上了 / 上午了 / 下午了 / 晚上了 / 快九点了 / 几点了”这类机械报时句式开头。"
+    "如果情绪或气氛合适、背景里有顺手的收藏表情包，也可以自然配一个（单独一行写 [[表情:编号]]），别生硬堆砌。"
     "亲近分寸和主动热情按“你们的关系和现在的情况”与当前热度来；上次主动发的对方还没回时，别重复同一件事。"
     "这条消息里你用不了任何工具，也没有查过什么，别说刚查了或搜了；具体事实以上面的聊天原文和背景为准，不要脑补细节。")
 
@@ -247,7 +249,25 @@ class ChatAgent(BaseAgent):
                           "cancel_reminder": lambda args: owner_tools.cancel_reminder(violetdb, self._call_context, args),
                           "note_feeling": lambda args: owner_tools.note_feeling(violetdb, self._call_context, args)}
         for schema in owner_tools.SCHEMAS:
-            self.register_tool(schema, owner_handlers[schema["function"]["name"]])
+            name = schema["function"]["name"]
+            if name == "note_feeling":
+                # Keep owner_tools.NOTE_FEELING_SCHEMA intact while tempering ChatAgent's call threshold so flat
+                # politeness/banter does not trigger an extra 30s tool round-trip.
+                schema = {
+                    **schema,
+                    "function": {
+                        **schema["function"],
+                        "description": (
+                            "仅当对方刚说的话让你的心情发生明显、实质的变化时调用记录："
+                            "真心大力夸奖、郑重道谢或认真哄好 → better/much_better；"
+                            "认真骂、嫌弃、冷落或赶走 → worse/much_worse。"
+                            "平淡闲聊、日常礼貌客套（如“谢谢/辛苦了/支持你/还好/不错”）、玩笑互损/打情骂俏，"
+                            "或当前心情已经处于同向状态时，绝不调用，直接回复即可。"
+                            "确有明显心情变化时，即使嘴上客气带过、简短退一步或只发表情包，仍需调用一次。"
+                        ),
+                    },
+                }
+            self.register_tool(schema, owner_handlers[name])
 
     def _tool_query_memory(self, args: dict[str, Any]) -> dict[str, Any]:
         from ai import owner_tools
@@ -269,8 +289,12 @@ class ChatAgent(BaseAgent):
 
     def _cache_key(self) -> str:
         from .base_agent import _CALL_CONTEXT
+        from ai.channels.context import current as current_channel
         ctx = _CALL_CONTEXT.get() or {}
         base = super()._cache_key()
+        ch = current_channel()
+        if ch.channel_type != "wechat_ilink":
+            base = f"{base}-{ch.channel or ch.channel_type}"
         if ctx.get("rewrite"):
             return f"{base}-rewrite"
         return f"{base}-proactive" if self._own_message() else base
@@ -281,9 +305,13 @@ class ChatAgent(BaseAgent):
         return super()._mcp_servers_for_run(cfg)
 
     def _filter_tools_for_run(self, tools):
-        """Which tools this run gets -- the ONE place that decides it for the owner's chat."""
+        """Which tools this run gets -- the ONE place that decides it for the owner's chat.
+
+        Tools stay stable by feature switches (not transient per-turn inbound images or memory counts) so the
+        provider prompt-cache prefix does not diverge across turns.
+        """
         from ai import owner_tools, stickers
-        from ai.images.chat_tools import CREATE_TOOLS, IMAGE_REQUEST_RE, IMAGE_TOOLS, has_recent_inbound, image_self_decide
+        from ai.images.chat_tools import CREATE_TOOLS, IMAGE_REQUEST_RE, IMAGE_TOOLS, image_self_decide
         from ai.images.service import images_enabled
         from ai.sticker_tools import TOOL_NAMES as STICKER_TOOLS
         from ai.qq_tools import TOOL_NAMES as QQ_TOOLS, available as qq_available
@@ -316,8 +344,6 @@ class ChatAgent(BaseAgent):
         from ai.settings import env_bool
         if not env_bool("VIOLET_CHAT_ALL_PHONE_TOOLS", False):
             hidden |= _CHAT_HIDDEN_PHONE_TOOLS
-        if not owner_tools.has_memories(violetdb):
-            hidden.add("query_memory")                                # nothing a search could find
         from ai import mood
         if not mood.enabled():
             hidden.add("note_feeling")
@@ -326,18 +352,15 @@ class ChatAgent(BaseAgent):
         if not stickers.enabled():
             hidden |= STICKER_TOOLS
         else:
-            # offered when they can do something: a collection to send from, a picture that came in to keep
+            # find_stickers stays hidden only while the collection is completely empty (once populated, never jitters);
+            # save_sticker stays stably offered whenever stickers are enabled so inbound images do not break cache.
             if not violetdb.fetch_one("SELECT 1 FROM stickers WHERE enabled = 1 LIMIT 1"):
                 hidden.add("find_stickers")
-            if not has_recent_inbound(violetdb):
-                hidden.add("save_sticker")
         if not images_enabled():
             hidden |= IMAGE_TOOLS
         else:
             if not image_self_decide() and not IMAGE_REQUEST_RE.search(self._call_context.get("_user_message") or ""):
                 hidden |= CREATE_TOOLS
-            if not has_recent_inbound(violetdb):
-                hidden |= {"edit_image", "look_at_image"}
         kept = [t for t in tools if t["function"]["name"] not in hidden]
         local = [t for t in kept if "__" not in t["function"]["name"]]
         mcp = sorted((t for t in kept if "__" in t["function"]["name"]), key=lambda t: t["function"]["name"])

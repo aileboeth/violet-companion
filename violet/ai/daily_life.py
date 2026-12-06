@@ -36,7 +36,7 @@ _WEEKDAY_CLASS_RE = re.compile(
     r"(早课|高数|早八|专业课|体育课|上课|上完课|上一节|上了一|教学楼|教室|早读|课堂|讲义|实验|自习室|便当|小组作业|车站等车|社团活动室)"
 )
 _UPBEAT_OUTING_RE = re.compile(
-    r"(夜市|花店|手工店|新开的|奶茶店|公园|逛了一圈|球场|看花|挑毛线|拉面|面馆|书店|咖啡馆|吃米线|逛街|长椅|超市|菜市场|散步|散了会儿步|逛小店)"
+    r"(夜市|花店|手工店|新开的|奶茶店|公园|逛了一圈|球场|看花|挑毛线|拉面|面馆|吃米线|逛街|超市|菜市场|逛小店)"
 )
 _SLOT_FALLBACK_LABELS = {"morning": "上午", "afternoon": "下午", "evening": "晚上"}
 _DOING_PREFIX_RE = re.compile(r"^(?:刚|刚刚)?(?:正)?在")
@@ -278,6 +278,34 @@ class DailyLife:
         except Exception:                                    # noqa: BLE001
             return False
 
+    @staticmethod
+    def _filter_drama_pool(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Keep calm indoor daily items and quiet non-upbeat shareable items during an active drama arc,
+        so drama filtering never wipes out all non-upbeat shareable candidates in a slot."""
+        def _is_upbeat(item: dict[str, Any]) -> bool:
+            return str(item.get("mood") or "").lower() == "upbeat"
+
+        def _is_boisterous(item: dict[str, Any]) -> bool:
+            return bool(_UPBEAT_OUTING_RE.search(f"{item.get('done', '')} {item.get('doing', '')}"))
+
+        calm_pool = [
+            i for i in pool
+            if not _is_upbeat(i)
+            and not _is_boisterous(i)
+            and (not i.get("outing") or bool(i.get("shareable")))
+        ]
+        if not any(i.get("shareable") for i in calm_pool):
+            seen = {id(i) for i in calm_pool}
+            fallback_shareable = [
+                i for i in pool
+                if i.get("shareable") and not _is_upbeat(i) and id(i) not in seen
+            ]
+            if fallback_shareable:
+                calm_pool.extend(fallback_shareable)
+        if not calm_pool:
+            calm_pool = [i for i in pool if not _is_upbeat(i) and not _is_boisterous(i)]
+        return calm_pool
+
     def plan_for(self, day: date, tz) -> list[dict[str, Any]]:
         """The whole day, decided purely from the date, install seed, persona, and repeat window.
 
@@ -321,12 +349,7 @@ class DailyLife:
                 if weekend_pool:
                     pool = weekend_pool
             if drama_active:
-                calm_pool = [
-                    i for i in pool
-                    if str(i.get("mood") or "").lower() != "upbeat"
-                    and not i.get("outing")
-                    and not _UPBEAT_OUTING_RE.search(f"{i.get('done', '')} {i.get('doing', '')}")
-                ]
+                calm_pool = self._filter_drama_pool(pool)
                 if not calm_pool:
                     continue
                 pool = calm_pool

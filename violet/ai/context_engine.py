@@ -841,7 +841,9 @@ class ContextEngine:
                 when = self._event_when_label(src, now_dt)
                 lines.append(f"- {when}：{ev['content']}（已发生）")
             if not lines:
-                lines.append("- 此刻没有值得主动分享的生活小事：不要拿琐碎家务或现编经历凑话头，没有合适话题就输出 [NO_REPLY]。")
+                lines.append(
+                    "- 此刻没有额外要专门分享的生活日常事件，别现编已发生过的经历，也不要拿未记录的琐碎家务凑数。"
+                )
             return _Section("violet_life", 4, header, lines)
         lines = []
         for event in store.recent_happened(days=7)[-3:]:

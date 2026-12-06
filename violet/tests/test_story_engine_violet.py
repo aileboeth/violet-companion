@@ -919,6 +919,7 @@ def test_cross_persona_signal_regex_isolation(violetdb, tmp_path, monkeypatch):
         assert (run, reason) == (False, "mundane_fast_path"), (banter, run, reason)
 
     # Active arc's own specific title/hook/premise still matches via _content_overlap()
+    store.abandon_arc(arc["id"], reason="switch test persona")
     pt.switch(violetdb, "junior", "keep")
     j_arc = StoryStore(violetdb).create_arc(
         arc_key="seed:junior_club",

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from contextlib import nullcontext
 from datetime import timedelta
 from typing import Any
 
@@ -39,9 +41,37 @@ STATUS_LABELS = {
 
 STORY_HIDDEN_TITLE = "未揭晓的心事（待聊天触发）"
 
+_DEDUP_ABANDON_REASON = "自动清理重复并发建档"
+
+_STORY_LOCKS_GUARD = threading.Lock()
+_STORY_LOCKS: dict[tuple[Any, str], threading.RLock] = {}
+
+
+def story_lock(db: Any = None) -> threading.RLock:
+    """Return the per-(database, persona scope) re-entrant lock serializing story state transitions."""
+    try:
+        from ai import memory_scope
+        scope = memory_scope.current()
+    except Exception:                                       # noqa: BLE001
+        scope = "main"
+    if db is None:
+        db_key: Any = "__default__"
+    else:
+        raw_path = str(getattr(db, "db_path", "") or "").strip()
+        db_key = id(db) if (not raw_path or raw_path == ":memory:") else raw_path
+    key = (db_key, scope)
+    with _STORY_LOCKS_GUARD:
+        lock = _STORY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _STORY_LOCKS[key] = lock
+        return lock
+
+
 PACE_CONFIG: dict[str, dict[str, Any]] = {
     "slow": {
-        "min_turns_to_start": 4,
+        "min_turns_to_start": 12,
+        "min_hours_since_first_chat": 12.0,
         "cooldown_hours_between_arcs": 48.0,
         "advance_hours": 24.0,
         "chat_turns_to_advance": 3,
@@ -49,7 +79,8 @@ PACE_CONFIG: dict[str, dict[str, Any]] = {
         "max_calls_per_day": 4,
     },
     "normal": {
-        "min_turns_to_start": 2,
+        "min_turns_to_start": 8,
+        "min_hours_since_first_chat": 4.0,
         "cooldown_hours_between_arcs": 12.0,
         "advance_hours": 12.0,
         "chat_turns_to_advance": 2,
@@ -58,6 +89,7 @@ PACE_CONFIG: dict[str, dict[str, Any]] = {
     },
     "fast": {
         "min_turns_to_start": 1,
+        "min_hours_since_first_chat": 0.0,
         "cooldown_hours_between_arcs": 0.0,
         "advance_hours": 0.0,
         "chat_turns_to_advance": 2,
@@ -228,14 +260,131 @@ def _hydrate(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
+_ACTIVE_ORDER_SQL = (
+    "ORDER BY CASE status WHEN 'climax' THEN 3 WHEN 'active' THEN 2 ELSE 1 END DESC, "
+    "turns_engaged DESC, id DESC"
+)
+
+
+def _norm_beat_key(text: str) -> str:
+    return "".join(ch for ch in (text or "").strip() if ch not in " \t\r\n，。！？、；：,.!?;:……~～\"'“”‘’")
+
+
+def _beat_exists(existing: list[str], candidate: str) -> bool:
+    key = _norm_beat_key(candidate)
+    if not key:
+        return True
+    for item in existing:
+        if item == candidate or _norm_beat_key(item) == key:
+            return True
+    return False
+
+
+def _is_orphan_seeded_zombie(db, row: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a conflicting progressed/resolved twin row if `row` is an untouched concurrent seeded zombie."""
+    if (
+        str(row.get("status") or "") != "seeded"
+        or int(row.get("turns_engaged") or 0) != 0
+        or _parse_list(row.get("revealed_beats"))
+        or not str(row.get("arc_key") or "").strip()
+    ):
+        return None
+    twins = db.fetch_all(
+        "SELECT id, status, created_at, resolved_at FROM story_arcs "
+        "WHERE arc_key = ? AND id != ? AND status IN ('active', 'climax', 'resolved') ORDER BY id DESC",
+        (row["arc_key"], int(row["id"])),
+    )
+    row_id = int(row["id"])
+    row_created = parse_time(row.get("created_at"))
+    for twin in twins:
+        if int(twin["id"]) > row_id:
+            return twin
+        # Reverse-order race: zombie row was inserted AFTER the twin, but BEFORE the twin resolved
+        if twin["status"] in ("active", "climax"):
+            return twin
+        twin_resolved = parse_time(twin.get("resolved_at"))
+        if row_created is not None and twin_resolved is not None and row_created < twin_resolved:
+            return twin
+    return None
+def _active_rank(row: dict[str, Any]) -> tuple[int, int, int, int, int]:
+    status_rank = {"climax": 3, "active": 2, "seeded": 1}.get(str(row.get("status") or ""), 0)
+    engaged = int(row.get("turns_engaged") or 0)
+    rev_len = len(_parse_list(row.get("revealed_beats")))
+    canon_len = len(_parse_list(row.get("canon_beats")))
+    return (status_rank, engaged, rev_len, canon_len, int(row.get("id") or 0))
+
+
 class StoryStore:
     def __init__(self, db):
         self.db = db
 
+    def _tx(self):
+        return self.db.transaction() if hasattr(self.db, "transaction") else nullcontext()
+
+    def dedup_active_arcs(self, now: str | None = None) -> int:
+        """Idempotently clean up concurrent duplicate active arcs and pre-existing orphan same-key seeded zombies.
+
+        Never touches legitimate single arcs; cleaned zombies keep cooldown_until=NULL so they never trigger cooldown.
+        """
+        with story_lock(self.db):
+            ts = now or self.db.now()
+            cleaned = 0
+            with self._tx():
+                cur = self.db.execute(
+                    f"SELECT * FROM story_arcs WHERE status IN ('seeded', 'active', 'climax') {_ACTIVE_ORDER_SQL}"
+                )
+                active_rows = [dict(r) for r in cur.fetchall()]
+                survivor: dict[str, Any] | None = None
+                if len(active_rows) > 1:
+                    ranked = sorted(active_rows, key=_active_rank, reverse=True)
+                    survivor = ranked[0]
+                    for loser in ranked[1:]:
+                        self.db.execute(
+                            "UPDATE story_arcs SET status = 'abandoned', open_hook = ?, "
+                            "cooldown_until = NULL, resolved_at = COALESCE(resolved_at, created_at), updated_at = ? "
+                            "WHERE id = ?",
+                            (_DEDUP_ABANDON_REASON, ts, int(loser["id"])),
+                        )
+                        cleaned += 1
+                    logger.info(
+                        "[story] dedup_active_arcs kept #%s (%s) and cleaned %d duplicate active row(s)",
+                        survivor["id"], survivor["status"], cleaned,
+                    )
+                elif len(active_rows) == 1:
+                    survivor = active_rows[0]
+
+                if survivor is not None:
+                    twin = _is_orphan_seeded_zombie(self.db, survivor)
+                    if twin is not None:
+                        self.db.execute(
+                            "UPDATE story_arcs SET status = 'abandoned', open_hook = ?, "
+                            "cooldown_until = NULL, resolved_at = COALESCE(resolved_at, created_at), updated_at = ? "
+                            "WHERE id = ?",
+                            (_DEDUP_ABANDON_REASON, ts, int(survivor["id"])),
+                        )
+                        cleaned += 1
+                        logger.info(
+                            "[story] dedup_active_arcs cleaned orphan seeded zombie #%s (%s) shadowed by #%s",
+                            survivor["id"], survivor["arc_key"], twin["id"],
+                        )
+            return cleaned
+
     def active_arc(self) -> dict[str, Any] | None:
-        row = self.db.fetch_one(
-            "SELECT * FROM story_arcs WHERE status IN ('seeded', 'active', 'climax') ORDER BY id DESC LIMIT 1"
+        rows = self.db.fetch_all(
+            f"SELECT * FROM story_arcs WHERE status IN ('seeded', 'active', 'climax') {_ACTIVE_ORDER_SQL}"
         )
+        if not rows:
+            return None
+        if len(rows) > 1:
+            self.dedup_active_arcs()
+            row = self.db.fetch_one(
+                f"SELECT * FROM story_arcs WHERE status IN ('seeded', 'active', 'climax') {_ACTIVE_ORDER_SQL} LIMIT 1"
+            )
+            return _hydrate(row)
+        row = rows[0]
+        if _is_orphan_seeded_zombie(self.db, row) is not None:
+            self.dedup_active_arcs()
+            return None
         return _hydrate(row)
 
     def get(self, arc_id: int) -> dict[str, Any] | None:
@@ -256,7 +405,9 @@ class StoryStore:
 
     def latest_finished(self) -> dict[str, Any] | None:
         row = self.db.fetch_one(
-            "SELECT * FROM story_arcs WHERE status IN ('resolved', 'abandoned') ORDER BY id DESC LIMIT 1"
+            "SELECT * FROM story_arcs WHERE status IN ('resolved', 'abandoned') "
+            "AND COALESCE(open_hook, '') != ? ORDER BY id DESC LIMIT 1",
+            (_DEDUP_ABANDON_REASON,),
         )
         return _hydrate(row)
 
@@ -270,6 +421,77 @@ class StoryStore:
             elif key:
                 out.add(key)
         return out
+
+    def _create_arc_ex(
+        self,
+        *,
+        arc_key: str,
+        source: str,
+        title: str,
+        tone: str,
+        stage_min: int,
+        premise: str,
+        he_direction: str,
+        open_hook: str,
+        status: str = "seeded",
+        outline: dict[str, Any] | None = None,
+        current_act: int = 1,
+        next_turn_brief: str = "",
+        canon_beats: list[str] | None = None,
+        revealed_beats: list[str] | None = None,
+        now: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        ts = now or self.db.now()
+        if status not in ACTIVE_STATUSES:
+            status = "seeded"
+        cur_act = max(1, int(current_act or 1))
+        norm_outline = normalize_outline(outline or {}, current_act=cur_act, arc_status=status)
+        with story_lock(self.db):
+            with self._tx():
+                # Acquire write lock on the scoped connection via execute() before checking existing active rows.
+                existing_row = self.db.execute(
+                    f"SELECT * FROM story_arcs WHERE status IN ('seeded', 'active', 'climax') {_ACTIVE_ORDER_SQL} LIMIT 1"
+                ).fetchone()
+                if existing_row is not None:
+                    existing = dict(existing_row)
+                    logger.info(
+                        "[story] create_arc prevented duplicate insert (%s); returning active arc #%s (%s)",
+                        arc_key, existing["id"], existing["status"],
+                    )
+                    return (_hydrate(existing) or {}), False
+                cur = self.db.execute(
+                    """
+                    INSERT INTO story_arcs (
+                        arc_key, source, title, tone, stage_min, status, premise, he_direction,
+                        outline, current_act, next_turn_brief,
+                        canon_beats, revealed_beats, open_hook, user_role,
+                        created_at, last_advanced_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+                    """,
+                    (
+                        str(arc_key)[:80],
+                        "seed" if source == "seed" else "free",
+                        str(title).strip()[:60] or "一段正在发生的小事",
+                        "light" if tone == "light" else "drama",
+                        max(0, int(stage_min)),
+                        status,
+                        str(premise).strip()[:320],
+                        str(he_direction).strip()[:200],
+                        json.dumps(norm_outline, ensure_ascii=False),
+                        cur_act,
+                        str(next_turn_brief or "").strip()[:120],
+                        json.dumps((canon_beats or [])[:8], ensure_ascii=False),
+                        json.dumps((revealed_beats or [])[:8], ensure_ascii=False),
+                        str(open_hook).strip()[:160],
+                        ts,
+                        ts,
+                        ts,
+                    ),
+                )
+                inserted = self.db.execute(
+                    "SELECT * FROM story_arcs WHERE id = ?", (int(cur.lastrowid),)
+                ).fetchone()
+                return (_hydrate(dict(inserted) if inserted is not None else None) or {}), True
 
     def create_arc(
         self,
@@ -290,41 +512,24 @@ class StoryStore:
         revealed_beats: list[str] | None = None,
         now: str | None = None,
     ) -> dict[str, Any]:
-        ts = now or self.db.now()
-        if status not in ACTIVE_STATUSES:
-            status = "seeded"
-        cur_act = max(1, int(current_act or 1))
-        norm_outline = normalize_outline(outline or {}, current_act=cur_act, arc_status=status)
-        cur = self.db.execute(
-            """
-            INSERT INTO story_arcs (
-                arc_key, source, title, tone, stage_min, status, premise, he_direction,
-                outline, current_act, next_turn_brief,
-                canon_beats, revealed_beats, open_hook, user_role,
-                created_at, last_advanced_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
-            """,
-            (
-                str(arc_key)[:80],
-                "seed" if source == "seed" else "free",
-                str(title).strip()[:60] or "一段正在发生的小事",
-                "light" if tone == "light" else "drama",
-                max(0, int(stage_min)),
-                status,
-                str(premise).strip()[:320],
-                str(he_direction).strip()[:200],
-                json.dumps(norm_outline, ensure_ascii=False),
-                cur_act,
-                str(next_turn_brief or "").strip()[:120],
-                json.dumps((canon_beats or [])[:8], ensure_ascii=False),
-                json.dumps((revealed_beats or [])[:8], ensure_ascii=False),
-                str(open_hook).strip()[:160],
-                ts,
-                ts,
-                ts,
-            ),
+        arc, _ = self._create_arc_ex(
+            arc_key=arc_key,
+            source=source,
+            title=title,
+            tone=tone,
+            stage_min=stage_min,
+            premise=premise,
+            he_direction=he_direction,
+            open_hook=open_hook,
+            status=status,
+            outline=outline,
+            current_act=current_act,
+            next_turn_brief=next_turn_brief,
+            canon_beats=canon_beats,
+            revealed_beats=revealed_beats,
+            now=now,
         )
-        return self.get(int(cur.lastrowid)) or {}
+        return arc
 
     def append_update(
         self,
@@ -344,67 +549,69 @@ class StoryStore:
         advanced: bool = False,
         now: str | None = None,
     ) -> dict[str, Any] | None:
-        arc = self.get(arc_id)
-        if not arc:
-            return None
-        ts = now or self.db.now()
-        canon = list(arc["canon_beats"])
-        revealed = list(arc["revealed_beats"])
-        c_txt = (canon_beat or "").strip()[:80]
-        r_txt = (revealed_beat or "").strip()[:80]
-        if c_txt and c_txt not in canon:
-            canon = (canon + [c_txt])[-8:]
-        if r_txt and r_txt not in revealed:
-            revealed = (revealed + [r_txt])[-8:]
-            if r_txt not in canon:
-                canon = (canon + [r_txt])[-8:]
+        with story_lock(self.db):
+            arc = self.get(arc_id)
+            if not arc:
+                return None
+            ts = now or self.db.now()
+            canon = list(arc["canon_beats"])
+            revealed = list(arc["revealed_beats"])
+            c_txt = (canon_beat or "").strip()[:80]
+            r_txt = (revealed_beat or "").strip()[:80]
+            if c_txt and not _beat_exists(canon, c_txt):
+                canon = (canon + [c_txt])[-8:]
+            if r_txt and not _beat_exists(revealed, r_txt):
+                revealed = (revealed + [r_txt])[-8:]
+                if not _beat_exists(canon, r_txt):
+                    canon = (canon + [r_txt])[-8:]
 
-        new_status = status if status in ALL_STATUSES else arc["status"]
-        new_hook = open_hook.strip()[:160] if isinstance(open_hook, str) and open_hook.strip() else arc["open_hook"]
-        new_user_role = user_role.strip()[:160] if isinstance(user_role, str) and user_role.strip() else arc["user_role"]
-        new_act = max(1, int(current_act)) if current_act is not None else int(arc.get("current_act") or 1)
-        raw_outline = outline if outline is not None else (arc.get("outline") or {})
-        norm_outline = normalize_outline(raw_outline, current_act=new_act, arc_status=new_status)
-        if next_turn_brief is not None:
-            new_brief = str(next_turn_brief).strip()[:120]
-        else:
-            new_brief = str(arc.get("next_turn_brief") or "").strip()[:120]
-        engaged = max(0, int(arc.get("turns_engaged") or 0) + int(turns_engaged_delta))
-        ignored = 0 if reset_ignored else max(0, int(arc.get("turns_ignored") or 0) + int(turns_ignored_delta))
-        last_adv = ts if advanced else arc["last_advanced_at"]
+            new_status = status if status in ALL_STATUSES else arc["status"]
+            new_hook = open_hook.strip()[:160] if isinstance(open_hook, str) and open_hook.strip() else arc["open_hook"]
+            new_user_role = user_role.strip()[:160] if isinstance(user_role, str) and user_role.strip() else arc["user_role"]
+            new_act = max(1, int(current_act)) if current_act is not None else int(arc.get("current_act") or 1)
+            raw_outline = outline if outline is not None else (arc.get("outline") or {})
+            norm_outline = normalize_outline(raw_outline, current_act=new_act, arc_status=new_status)
+            if next_turn_brief is not None:
+                new_brief = str(next_turn_brief).strip()[:120]
+            else:
+                new_brief = str(arc.get("next_turn_brief") or "").strip()[:120]
+            engaged = max(0, int(arc.get("turns_engaged") or 0) + int(turns_engaged_delta))
+            ignored = 0 if reset_ignored else max(0, int(arc.get("turns_ignored") or 0) + int(turns_ignored_delta))
+            last_adv = ts if advanced else arc["last_advanced_at"]
 
-        self.db.execute(
-            """
-            UPDATE story_arcs
-               SET status = ?, outline = ?, current_act = ?, next_turn_brief = ?,
-                   canon_beats = ?, revealed_beats = ?, open_hook = ?, user_role = ?,
-                   turns_engaged = ?, turns_ignored = ?, last_advanced_at = ?, updated_at = ?
-             WHERE id = ?
-            """,
-            (
-                new_status,
-                json.dumps(norm_outline, ensure_ascii=False),
-                new_act,
-                new_brief,
-                json.dumps(canon, ensure_ascii=False),
-                json.dumps(revealed, ensure_ascii=False),
-                new_hook,
-                new_user_role,
-                engaged,
-                ignored,
-                last_adv,
-                ts,
-                int(arc_id),
-            ),
-        )
-        return self.get(arc_id)
+            self.db.execute(
+                """
+                UPDATE story_arcs
+                   SET status = ?, outline = ?, current_act = ?, next_turn_brief = ?,
+                       canon_beats = ?, revealed_beats = ?, open_hook = ?, user_role = ?,
+                       turns_engaged = ?, turns_ignored = ?, last_advanced_at = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                (
+                    new_status,
+                    json.dumps(norm_outline, ensure_ascii=False),
+                    new_act,
+                    new_brief,
+                    json.dumps(canon, ensure_ascii=False),
+                    json.dumps(revealed, ensure_ascii=False),
+                    new_hook,
+                    new_user_role,
+                    engaged,
+                    ignored,
+                    last_adv,
+                    ts,
+                    int(arc_id),
+                ),
+            )
+            return self.get(arc_id)
 
     def mark_proactive_shared(self, arc_id: int, step_key: str, now: str | None = None) -> None:
-        ts = now or self.db.now()
-        self.db.execute(
-            "UPDATE story_arcs SET proactive_shared_step = ?, updated_at = ? WHERE id = ?",
-            (str(step_key)[:80], ts, int(arc_id)),
-        )
+        with story_lock(self.db):
+            ts = now or self.db.now()
+            self.db.execute(
+                "UPDATE story_arcs SET proactive_shared_step = ?, updated_at = ? WHERE id = ?",
+                (str(step_key)[:80], ts, int(arc_id)),
+            )
 
     def resolve_arc(
         self,
@@ -415,72 +622,78 @@ class StoryStore:
         boost_mood: bool = True,
         now: str | None = None,
     ) -> dict[str, Any] | None:
-        arc = self.get(arc_id)
-        if not arc:
-            return None
-        ts = now or self.db.now()
-        canon = list(arc["canon_beats"])
-        revealed = list(arc["revealed_beats"])
-        fb = (final_beat or "").strip()[:80]
-        if fb:
-            if fb not in canon:
-                canon = (canon + [fb])[-8:]
-            if fb not in revealed:
-                revealed = (revealed + [fb])[-8:]
-        clean_summary = (summary or "").strip()[:100] or f"和对方一起平稳渡过了「{arc['title']}」这件事"
-        cool_hours = float(pace_params()["cooldown_hours_between_arcs"])
-        cooldown = (parse_time(ts) + timedelta(hours=cool_hours)).isoformat() if cool_hours > 0 else ts
-        outline = arc.get("outline") or {}
-        acts = outline.get("acts") or []
-        final_act = max(int(arc.get("current_act") or 1), len(acts)) if acts else int(arc.get("current_act") or 1)
-        norm_outline = normalize_outline(outline, current_act=final_act, arc_status="resolved")
-        self.db.execute(
-            """
-            UPDATE story_arcs
-               SET status = 'resolved', outline = ?, current_act = ?, next_turn_brief = '',
-                   canon_beats = ?, revealed_beats = ?,
-                   resolved_summary = ?, open_hook = '', resolved_at = ?,
-                   cooldown_until = ?, last_advanced_at = ?, updated_at = ?
-             WHERE id = ?
-            """,
-            (
-                json.dumps(norm_outline, ensure_ascii=False),
-                final_act,
-                json.dumps(canon, ensure_ascii=False),
-                json.dumps(revealed, ensure_ascii=False),
-                clean_summary,
-                ts,
-                cooldown,
-                ts,
-                ts,
-                int(arc_id),
-            ),
-        )
-        if boost_mood:
-            try:
-                from ai import mood
-                if mood.enabled():
-                    mood.shift(self.db, 0.35, f"和对方一起渡过了「{arc['title']}」")
-            except Exception:                               # noqa: BLE001
-                logger.debug("story mood boost skipped", exc_info=True)
-        return self.get(arc_id)
+        with story_lock(self.db):
+            arc = self.get(arc_id)
+            if not arc:
+                return None
+            if str(arc.get("status") or "") == "resolved":
+                return arc
+            ts = now or self.db.now()
+            canon = list(arc["canon_beats"])
+            revealed = list(arc["revealed_beats"])
+            fb = (final_beat or "").strip()[:80]
+            if fb:
+                if not _beat_exists(canon, fb):
+                    canon = (canon + [fb])[-8:]
+                if not _beat_exists(revealed, fb):
+                    revealed = (revealed + [fb])[-8:]
+            clean_summary = (summary or "").strip()[:100] or f"和对方一起平稳渡过了「{arc['title']}」这件事"
+            cool_hours = float(pace_params()["cooldown_hours_between_arcs"])
+            cooldown = (parse_time(ts) + timedelta(hours=cool_hours)).isoformat() if cool_hours > 0 else ts
+            outline = arc.get("outline") or {}
+            acts = outline.get("acts") or []
+            final_act = max(int(arc.get("current_act") or 1), len(acts)) if acts else int(arc.get("current_act") or 1)
+            norm_outline = normalize_outline(outline, current_act=final_act, arc_status="resolved")
+            self.db.execute(
+                """
+                UPDATE story_arcs
+                   SET status = 'resolved', outline = ?, current_act = ?, next_turn_brief = '',
+                       canon_beats = ?, revealed_beats = ?,
+                       resolved_summary = ?, open_hook = '', resolved_at = ?,
+                       cooldown_until = ?, last_advanced_at = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                (
+                    json.dumps(norm_outline, ensure_ascii=False),
+                    final_act,
+                    json.dumps(canon, ensure_ascii=False),
+                    json.dumps(revealed, ensure_ascii=False),
+                    clean_summary,
+                    ts,
+                    cooldown,
+                    ts,
+                    ts,
+                    int(arc_id),
+                ),
+            )
+            # Clean any pre-existing duplicate zombie with the same arc_key so resolving never resurrects it.
+            self.dedup_active_arcs(now=ts)
+            if boost_mood:
+                try:
+                    from ai import mood
+                    if mood.enabled():
+                        mood.shift(self.db, 0.35, f"和对方一起渡过了「{arc['title']}」")
+                except Exception:                               # noqa: BLE001
+                    logger.debug("story mood boost skipped", exc_info=True)
+            return self.get(arc_id)
 
     def abandon_arc(self, arc_id: int, reason: str = "", now: str | None = None) -> dict[str, Any] | None:
-        arc = self.get(arc_id)
-        if not arc:
-            return None
-        ts = now or self.db.now()
-        cool_hours = float(pace_params()["cooldown_hours_between_arcs"])
-        cooldown = (parse_time(ts) + timedelta(hours=cool_hours)).isoformat() if cool_hours > 0 else ts
-        self.db.execute(
-            """
-            UPDATE story_arcs
-               SET status = 'abandoned', open_hook = ?, cooldown_until = ?, resolved_at = ?, updated_at = ?
-             WHERE id = ?
-            """,
-            ((reason or "").strip()[:120], cooldown, ts, ts, int(arc_id)),
-        )
-        return self.get(arc_id)
+        with story_lock(self.db):
+            arc = self.get(arc_id)
+            if not arc:
+                return None
+            ts = now or self.db.now()
+            cool_hours = float(pace_params()["cooldown_hours_between_arcs"])
+            cooldown = (parse_time(ts) + timedelta(hours=cool_hours)).isoformat() if cool_hours > 0 else ts
+            self.db.execute(
+                """
+                UPDATE story_arcs
+                   SET status = 'abandoned', open_hook = ?, cooldown_until = ?, resolved_at = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                ((reason or "").strip()[:120], cooldown, ts, ts, int(arc_id)),
+            )
+            return self.get(arc_id)
 
     # ------------------------------------------------------------------
     # Projections for UI (spoiler-safe), ContextEngine, ConsistencyGuard
@@ -659,7 +872,8 @@ def format_active_arc_block(arc: dict[str, Any], *, ripe_seeded: bool = False) -
     )
     footer = (
         "规则：别强行抢戏，对方聊别的就先陪对方；聊到或对方关心时自然展开并可补充合理细节，"
-        "别推翻已坐实进展也别提前跳幕剧透，未实际调用发图工具成功前严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
+        "别推翻已坐实进展也别提前跳幕剧透，已做过的决定或表态不要反复原地重演，"
+        "未实际调用发图工具成功前严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
         "保持微信聊天节奏（每次1-3条短消息，别每句重复称呼对方，别每句都用“……”开头），"
         f"{ending_tail}"
     )

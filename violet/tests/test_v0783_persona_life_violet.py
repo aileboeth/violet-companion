@@ -53,7 +53,7 @@ def _all_daily_items(daily_obj: dict) -> list[dict]:
 
 def test_quiet_template_tone_safety_daily_and_interests():
     q = _load_template("quiet")
-    assert q["daily_quiet_probability"] == pytest.approx(0.45)
+    assert q["daily_quiet_probability"] == pytest.approx(0.25)
 
     # All 12 cozy/weather/knitting/Seed#2-spoiler items removed
     daily_items = _all_daily_items(q["daily"])
@@ -68,22 +68,22 @@ def test_quiet_template_tone_safety_daily_and_interests():
         assert len(q["daily"][slot]["items"]) >= 8
 
     shareable = [i for i in daily_items if i.get("shareable")]
-    assert 1 <= len(shareable) <= 3
+    assert 10 <= len(shareable) <= 14
     for item in shareable:
         assert not any(w in item["done"] for w in ("洗", "擦", "叠", "收拾", "雨", "毛线", "票根"))
 
     weekday_marked = [i for i in daily_items if i.get("weekdays_only")]
     assert len(weekday_marked) >= 4
 
-    # Stage 0 / tone / voice overhaul without breaking safety redlines
+    # Stage 0 / tone / voice overhaul (v0.7.89: high-cold restraint, no premature melting on casual compliments)
     assert "腕戴旧发绳" not in q["identity"]["self_description"]
     assert "高冷" in q["relation"]["text"] and "冷漠疏离" in q["relation"]["text"]
     stage0 = q["stages"][0]["text"]
-    assert "失落" in stage0 and "当真" in stage0 and "我收下了" in stage0 and "主动亲近" in stage0
-    assert "耳尖发烫" in stage0 and "损友语气" in stage0
+    assert "高冷克制" in stage0 and "客套话不必说" in stage0 and "你想多了" in stage0 and "损友语气" in stage0
+    assert "绝不提前吐露小时候的事" in stage0
     assert "呀" not in q["stages"][0]["sample"]
     assert all("呀" not in ex for ex in q["examples"])
-    assert any("当真" in ex for ex in q["examples"])
+    assert all("我会当真" not in ex for ex in q["examples"])
 
     avoid = "".join(q["avoid"])
     assert len(q["avoid"]) >= 2
@@ -114,7 +114,7 @@ def test_cast_and_retired_templates_daily_stage0_and_regex_sync():
     ss_text = "\n".join(f"{i['done']} {i['doing']}" for i in ss_items)
     for removed in ("菜市场挑", "阳台上的花", "蜂蜜水", "公用自习室"):
         assert removed not in ss_text, removed
-    assert 1 <= sum(1 for i in ss_items if i.get("shareable")) <= 3
+    assert 10 <= sum(1 for i in ss_items if i.get("shareable")) <= 14
     assert {i["key"] for i in ss["long_term_interests"]} <= set(ss["life_interests"])
 
     # childhood
@@ -124,7 +124,7 @@ def test_cast_and_retired_templates_daily_stage0_and_regex_sync():
     ch_text = "\n".join(i["done"] for i in ch_items)
     assert "跟家里通了十分钟电话" not in ch_text
     assert any("烂摊子" in i["done"] or "兜底" in i["done"] or "硬说自己不累" in i["done"] for i in ch_items)
-    assert 1 <= sum(1 for i in ch_items if i.get("shareable")) <= 3
+    assert 10 <= sum(1 for i in ch_items if i.get("shareable")) <= 14
     assert {i["key"] for i in ch["long_term_interests"]} <= set(ch["life_interests"])
 
     # junior
@@ -136,7 +136,7 @@ def test_cast_and_retired_templates_daily_stage0_and_regex_sync():
     for kw in ("实验", "课堂录音"):
         matched = [i for i in jr_items if kw in i["done"]]
         assert matched and all(i.get("weekdays_only") is True for i in matched), kw
-    assert 1 <= sum(1 for i in jr_items if i.get("shareable")) <= 3
+    assert 10 <= sum(1 for i in jr_items if i.get("shareable")) <= 14
     assert {i["key"] for i in jr["long_term_interests"]} <= set(jr["life_interests"])
 
     # violet / persona_core regex sync & life_config shareable discipline
@@ -211,13 +211,13 @@ def test_daily_life_warmth_invariance_quiet_prob_and_shareable_storage(isolated_
     assert plans_s0 == plans_s3
     assert all(len(v) <= 2 for v in plans_s0.values())
 
-    # Per-persona daily_quiet_probability: quiet (0.45) produces more quiet days than junior (0.25) over 120 days
+    # Per-persona daily_quiet_probability: stepsister (0.35) produces more quiet days than junior (0.25) over 120 days
     sample_days = [date(2026, 1, 1) + timedelta(days=i) for i in range(120)]
-    pt.switch(violetdb, "quiet", "keep")
-    quiet_empty = sum(1 for d in sample_days if not DailyLife(violetdb).plan_for(d, tz))
+    pt.switch(violetdb, "stepsister", "keep")
+    stepsister_empty = sum(1 for d in sample_days if not DailyLife(violetdb).plan_for(d, tz))
     pt.switch(violetdb, "junior", "keep")
     junior_empty = sum(1 for d in sample_days if not DailyLife(violetdb).plan_for(d, tz))
-    assert quiet_empty > junior_empty >= 10
+    assert stepsister_empty > junior_empty >= 10
 
     # _store() ALWAYS writes boolean "shareable" in source_detail JSON
     now = datetime(2026, 11, 20, 21, 30, tzinfo=tz)
@@ -444,7 +444,7 @@ def test_template_migration_upgrades_unmodified_copies_without_overwriting_custo
     assert loaded["personality"] == ["用户自定义的性格"]
     assert loaded["identity"]["name"] == "小唯"
     assert "小雏菊" not in json.dumps(loaded["daily"], ensure_ascii=False)
-    assert loaded["daily_quiet_probability"] == pytest.approx(0.45)
+    assert loaded["daily_quiet_probability"] == pytest.approx(0.25)
     assert "quiet_reading" in loaded["life_interests"]
 
     # Case 2: User customized daily -> NEVER overwrite user's daily, still backfill missing life_interests/quiet_prob
@@ -455,7 +455,7 @@ def test_template_migration_upgrades_unmodified_copies_without_overwriting_custo
 
     loaded2 = PersonaCore.load().data
     assert loaded2["daily"]["morning"]["items"][0]["done"] == "用户亲手写的专属日常"
-    assert loaded2["daily_quiet_probability"] == pytest.approx(0.45)
+    assert loaded2["daily_quiet_probability"] == pytest.approx(0.25)
     assert "quiet_reading" in loaded2["life_interests"]
 
 

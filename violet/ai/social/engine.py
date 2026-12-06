@@ -88,8 +88,10 @@ class SocialEngine:
                 scope = memory_scope.MAIN
             try:                                            # 2026-10-31: each job on its own, one failing
                 with memory_scope.use(scope):               # 2026-11-02: QQ's persona (her life for the posts)
-                    for job in (lambda: qzone.tick(self.runtime), lambda: qq_life.tick(self.runtime),  # 2026-11-10
-                                self._sync_stickers, self.initiative_tick):
+                    jobs = [lambda: qzone.tick(self.runtime), self._sync_stickers]
+                    if social_enabled():                    # VIOLET_SOCIAL_ENABLED=false disables qq_life & group initiative
+                        jobs.extend([lambda: qq_life.tick(self.runtime), self.initiative_tick])
+                    for job in jobs:
                         try:                                # never stops the others (initiative ran last before)
                             job()
                         except Exception:                   # noqa: BLE001 -- the next round tries again

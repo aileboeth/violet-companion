@@ -638,6 +638,7 @@ _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
         "153ec603233996690b48e598553eda8a465dd8a5f9402d859c0785c19d914eef",
         "40719e99f1a8b2a1f301f0dac3fc20772c6d0351d99def1dfcf944b1286ae9ec",
         "5a9bf022b2378eb88d7555384b4b4a46c5660f79f9f02675cda337c4c8404f24",
+        "5ff389fd43361448050beb0a7032a138cce2af59ece1eee135f7b21ccc2778d1",
         "60e5e45f70a2faaaaef42864045927f1b61d00a5b83370cf5603547089fdc127",
         "8e3d7c085d1bb45b8ad502f4b109dc5220f2b5e21c65a1034d8ae248c39e60a6",
         "ba5f0028fc961778c83dd70a04ad83e523599df45d2ec1a771b0480c06059a2e",
@@ -668,6 +669,7 @@ _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
         "4c904ec92a9898b4e52cc1aa77471162b3a013580ca2e2055012a6d42055800d",
         "6e1f9793a12148803c6ab1df143060d2820cbf393c43907ab35c4346364baaea",
         "77f8c1c704ddeaf230efb973bfabc98efd2c721852e5a48bf7054516e8a5c581",
+        "a863d27c0ed353f73e66973eeef369b64bb4fee2fcc398483d4cedd5aec3b6a9",
         "f1de0a89b37f8d59c53f6ec3f38773871552a6ccd7a2f9506e1ef474b3fa6333",
         "f4a5fdda0955f1ec4add78685d4c27b5f34d972977754ab571469b2706000f25",
     }),
@@ -681,12 +683,14 @@ _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
         "b55f04d31c94562f4b6fcf48279de76c961e50fbbaa102907021e1f9d2b393ac",
         "bc66d8babb9407eee6db80433462e00271fe508185c0e87c5e88d5f92109aa36",
         "cd01bf86a587c893b60e9512c70a988fcf4844321259225235c97cbc75412f53",
+        "d272226c10129cb12028b7d8028d3e7fe377907693d095f0af13ce9542d16fb9",
         "ff1ba11fd026d57d9300e394e8e9e488bbd64c99212b5be652a1abefa34ff28d",
     }),
     "stepsister": frozenset({
         "058a7a3ed038f188124d9ad2b2303122682611682c811bdc7d6a3bc40108da8d",
         "458b0b49d9f0bbc6b2ff5ce6877d0c2c736c4e0feabf96c416bb105c79e66092",
         "58387004c0140fda499aeaf1d67d7bc4c5d6ffec5e94fba27fe5d7fbd1c72e97",
+        "58a3eb67c9fb5254c6631b48fca4d3d47e8c675833bdcdf7e15d8bca4cb9f4c8",
         "6fdac7aee62c46e3fd2fa0137720c94f15503cd5f163c01be288b318c603c746",
         "7c88d93888fd6039aa4a919d1a7869472c2f4b9e8f51d53d011b380490ca2445",
         "8301aaa2b96db846ee904cffdacdc58baefa1a66c7804d17b863857cee7c5380",
@@ -705,10 +709,22 @@ _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
     }),
 }
 _LEGACY_SHIPPED_DAILY_SHA256: dict[str, frozenset[str]] = {
-    "quiet": frozenset({"974a619891d5edb381f958e1741e2cb743664ef2aaa1a291db95289f40c9f0d9"}),
-    "stepsister": frozenset({"fc325e38548b1b931c8296e231d3bdab8d9d8c3d2b01ebf1e43a53a4b568b94b"}),
-    "childhood": frozenset({"9808f3936aaa2f546c5fb31c18762a85f49c7bf87012bd8190aa50801e24677d"}),
-    "junior": frozenset({"bc8e07786732482888ea8bad94c54ab47e75124e124b6b50d3bc8fc9e01a9625"}),
+    "quiet": frozenset({
+        "361da2592838a0abc7359fbb4856ad18ae4e7617db548346a64492967adbb499",
+        "974a619891d5edb381f958e1741e2cb743664ef2aaa1a291db95289f40c9f0d9",
+    }),
+    "stepsister": frozenset({
+        "d09e150d6c539a5251d376d5aa523fdec0ee8fb6c1254097ef135fff89a98a77",
+        "fc325e38548b1b931c8296e231d3bdab8d9d8c3d2b01ebf1e43a53a4b568b94b",
+    }),
+    "childhood": frozenset({
+        "1a85813ba0ea28df662b27e8b471ba590465e0e84fa728a55d85e5e18cb88bc3",
+        "9808f3936aaa2f546c5fb31c18762a85f49c7bf87012bd8190aa50801e24677d",
+    }),
+    "junior": frozenset({
+        "adda61fdf5b7f749e7057cf58da1063e87eec05a24e5195c3706f18b1847e4e7",
+        "bc8e07786732482888ea8bad94c54ab47e75124e124b6b50d3bc8fc9e01a9625",
+    }),
 }
 # Legacy default violet.json constraints previously copied verbatim into custom personas by custom()
 _LEGACY_VIOLET_FORBIDDEN_SHA256: frozenset[str] = frozenset({

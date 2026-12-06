@@ -69,6 +69,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "unanswered_backoff_factor": 2.0,
     "max_backoff_multiplier": 8,
     "max_cold_streak": 2,
+    # Stepped backoff (in minutes) on consecutive skipped/declined proactive checks ([NO_REPLY]),
+    # combined with unanswered_count and reset immediately on any user message.
+    "skip_backoff_minutes": [120, 240, 360],
     "event_topics": {
         "enabled": True,
         "lookahead_hours": 24,
@@ -363,10 +366,16 @@ class ProactiveScheduler:
         self._stop_event.set()
 
     def on_user_message(self) -> None:
-        """Any message from the user resets unanswered backoff and schedules the next check cleanly."""
+        """Any message from the user resets unanswered/skip backoff and schedules the next check cleanly."""
         with self._lock:
             self.load_config()
+            self._reset_skip_backoff()
             self._set_next_proactive_at(self._random_next_time(now_china()))
+
+    def _reset_skip_backoff(self) -> None:
+        row = violetdb.fetch_one("SELECT MAX(id) AS max_id FROM proactive_events")
+        max_id = int(row["max_id"]) if row and row.get("max_id") is not None else 0
+        violetdb.set_proactive_setting("skip_backoff_reset_event_id", max_id)
 
     def _get_next_proactive_at(self) -> datetime | None:
         return parse_iso(violetdb.get_proactive_setting("next_proactive_at"))
@@ -441,6 +450,69 @@ class ProactiveScheduler:
     def unanswered_count(self, current: datetime | None = None) -> int:
         """Consecutive proactive chat messages sent since the user's latest message (any reply resets to 0)."""
         return len(self._unanswered_proactive(current or now_china()))
+
+    def _skip_backoff_steps(self) -> list[float]:
+        raw = self.config.get("skip_backoff_minutes")
+        if isinstance(raw, (list, tuple)):
+            steps = [float(x) for x in raw if isinstance(x, (int, float)) and float(x) > 0]
+            if steps:
+                return steps
+        return [120.0, 240.0, 360.0]
+
+    def consecutive_skip_count(self, current: datetime | None = None) -> int:
+        """Consecutive non-final-check skipped/failed regular proactive checks since the latest user reply or send."""
+        from ai import context_cut
+        last_user = context_cut.owner_floor(violetdb.get_latest_message_at(role="user"))
+        last_user_at = _ensure_tz(parse_time(last_user)) if last_user else None
+        try:
+            reset_id = int(violetdb.get_proactive_setting("skip_backoff_reset_event_id") or 0)
+        except (TypeError, ValueError):
+            reset_id = 0
+        count = 0
+        for row in violetdb.fetch_all(
+            "SELECT id, status, reason, created_at FROM proactive_events "
+            "WHERE event_type NOT IN ('commitment_reminder', 'holiday_greeting', 'manual_proactive_test') "
+            "ORDER BY id DESC LIMIT 20"
+        ):
+            if int(row["id"]) <= reset_id:
+                break
+            at = _ensure_tz(parse_time(row["created_at"])) if row.get("created_at") else None
+            if at is not None and last_user_at is not None and at <= last_user_at:
+                break
+            status = str(row.get("status") or "")
+            reason = str(row.get("reason") or "")
+            if status == "sent":
+                break
+            if status == "skipped" and reason.startswith("final check:"):
+                continue
+            if status in ("skipped", "failed"):
+                count += 1
+        return count
+
+    def _skip_backoff_next_time(self, current: datetime) -> datetime:
+        current = _ensure_tz(current) or now_china()
+        steps = self._skip_backoff_steps()
+        skips = max(1, self.consecutive_skip_count(current))
+        unanswered = self.unanswered_count(current)
+        idx = min(len(steps) - 1, (skips - 1) + unanswered)
+        pref_mult = self._preference_multiplier()
+        delay_minutes = min(steps[-1] * pref_mult, steps[idx] * pref_mult)
+        return current + timedelta(minutes=delay_minutes)
+
+    def _apply_skip_backoff(self, current: datetime) -> datetime:
+        current = _ensure_tz(current) or now_china()
+        with self._lock:
+            target = self._skip_backoff_next_time(current)
+            existing = self._get_next_proactive_at()
+            chosen = existing if (existing is not None and existing > target) else target
+            self._set_next_proactive_at(chosen)
+            logger.info(
+                "[ProactiveScheduler] skip backoff (skips=%d, unanswered=%d) -> next at %s",
+                self.consecutive_skip_count(current),
+                self.unanswered_count(current),
+                chosen.isoformat(),
+            )
+            return chosen
 
     # ------------------------------------------------------------------
     # Loop & ticks
@@ -550,6 +622,7 @@ class ProactiveScheduler:
                 "due_reason": reason,
                 "unanswered_count": unanswered,
                 "cold_streak": unanswered,
+                "consecutive_skip_count": self.consecutive_skip_count(current),
                 "cooling_topics": self.tracker.cooling_topics(),
                 "pending_commitments": violetdb.list_commitments(["pending", "sending"], limit=20),
             }
@@ -863,6 +936,14 @@ class ProactiveScheduler:
             + f"（热度：{warmth_label}）"
         )
         lines: list[str] = ["【主动联系参考】"]
+        long_quiet_first = (
+            view.stage != "distance"
+            and not less_proactive
+            and sent_today == 0
+            and not unanswered
+            and since_user is not None
+            and since_user >= 300
+        )
         if view.stage == "distance":
             lines.append("- 对方明确要求保持轻松友好的距离：除非下面有很具体值得分享的小事，否则直接输出 [NO_REPLY]；即便开口也不撒娇、不用亲昵称呼。")
             topic = "distance"
@@ -876,47 +957,84 @@ class ProactiveScheduler:
             topic = "less_proactive"
         elif level >= 3:
             if is_builtin_rel:
-                lines.append(
-                    f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                    "按你的人设和当前阶段自然热情地来找对方、分享刚发生的小事、撒个娇或说一句想对方，简短自然即可。"
-                )
+                if long_quiet_first:
+                    lines.append(
+                        f"- {rel_prefix}，今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "按你的人设和当前阶段自然热情地来找对方就好；就算下面没有特别的大事，也可以顺着刚冒出的小念头、一点想念或轻巧搭话自然开口，不必强等大事；"
+                        "仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
+                    )
+                else:
+                    lines.append(
+                        f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "按你的人设和当前阶段自然热情地来找对方、分享刚发生的小事、撒个娇或说一句想对方，简短自然即可。"
+                    )
             else:
-                lines.append(f"- 你们已经很亲近（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                             "可以自然热情地来蹭个存在感、分享刚发生的小事、撒个娇或说一句想对方，贴合你的人设和阶段，简短自然即可。")
+                if long_quiet_first:
+                    lines.append(
+                        f"- 你们已经很亲近（{warmth_label}），今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "就算下面没有特别的大事，也可以自然热情地来蹭个存在感、说一句想对方或顺着刚冒出的小念头简短开口，贴合你的人设和阶段，不必强等大事；"
+                        "仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
+                    )
+                else:
+                    lines.append(f"- 你们已经很亲近（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                                 "可以自然热情地来蹭个存在感、分享刚发生的小事、撒个娇或说一句想对方，贴合你的人设和阶段，简短自然即可。")
             topic = "warm_deep"
         elif level == 2:
             if is_builtin_rel:
-                lines.append(
-                    f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                    "按你们的关系和当前阶段自然开口即可，有今天的小念头、对对方的在意或具体小事就大方发一句（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）。"
-                )
+                if long_quiet_first:
+                    lines.append(
+                        f"- {rel_prefix}，今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "按你们的关系和当前阶段自然开口即可；就算下面没有特别的大事，也可以顺着今天的小念头、对对方的在意或之前聊过的话茬大方发一句，不必强等大事"
+                        "（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）；仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
+                    )
+                else:
+                    lines.append(
+                        f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "按你们的关系和当前阶段自然开口即可，有今天的小念头、对对方的在意或具体小事就大方发一句（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）。"
+                    )
             else:
-                lines.append(f"- 你们已经挺熟了（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                             "只要有今天的小事、想念或随口冒出的小念头，就大方发一句（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）。")
+                if long_quiet_first:
+                    lines.append(
+                        f"- 你们已经挺熟了（{warmth_label}），今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "就算下面没有特别的大事，也可以顺着随口冒出的小念头、一点想念或之前聊过的话茬大方发一句，不必强等大事"
+                        "（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）；仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
+                    )
+                else:
+                    lines.append(f"- 你们已经挺熟了（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                                 "只要有今天的小事、想念或随口冒出的小念头，就大方发一句（不用过度犹豫，也别问空洞的“吃了吗/在干嘛”）。")
             topic = "warm_active"
         elif level == 1:
             if is_builtin_rel:
-                lines.append(
-                    f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                    "按你们原本的关系和当前阶段的分寸来，有顺口想提的小念头、对对方的在意或临近事项时自然发一句就好，不必装作初识。"
-                )
+                if long_quiet_first:
+                    lines.append(
+                        f"- {rel_prefix}，今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "按你们原本的关系和当前阶段的分寸，主动自然地搭一句话就好，不必装作初识；"
+                        "就算下面没有特别的大事，也可以顺着刚冒出的小念头、对对方的在意或之前聊过的话茬自然开口，不必强等大事；"
+                        "仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
+                    )
+                else:
+                    lines.append(
+                        f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "按你们原本的关系和当前阶段的分寸来，有顺口想提的小念头、对对方的在意或临近事项时自然发一句就好，不必装作初识。"
+                    )
             else:
-                lines.append(f"- 你们正在慢慢熟起来（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                             "有下面的生活小事、计划，或隔了一阵子想轻轻搭一句时，自然说一句就好。")
+                if long_quiet_first:
+                    lines.append(
+                        f"- 你们正在慢慢熟起来（{warmth_label}），今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                        "就算下面没有特别的大事，也可以顺着随口冒出的小念头、轻松问候或之前聊过的话茬自然发一句，不必强等大事；"
+                        "仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
+                    )
+                else:
+                    lines.append(f"- 你们正在慢慢熟起来（{warmth_label}），距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
+                                 "有下面的生活小事、计划，或隔了一阵子想轻轻搭一句时，自然说一句就好。")
             topic = "warming"
         else:
-            long_quiet_first = (
-                sent_today == 0
-                and not unanswered
-                and since_user is not None
-                and since_user >= 300
-            )
             if is_builtin_rel:
                 if long_quiet_first:
                     lines.append(
                         f"- {rel_prefix}，今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
                         "按你们原本的关系背景和当前阶段的分寸，主动轻声搭一句话就好（保留已有相处底色，不擦掉关系设定，也不越过当前阶段去直白说想念或撒娇）；"
-                        "就算没有特别的大事，也可以顺着此刻时段、一点刚冒出的念头、或对对方近况的轻问自然开口，不必强等大事；仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
+                        "就算没有特别的大事，也可以顺着刚冒出的念头、之前聊过的话茬或对对方近况的轻问自然开口，不必强等大事；仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
                     )
                 else:
                     lines.append(
@@ -928,7 +1046,7 @@ class ProactiveScheduler:
                 if long_quiet_first:
                     lines.append(
                         f"- 你们还在互相熟悉（{warmth_label}），今天还没和对方说过话，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                        "即使下面没有特别的大事，也可以顺着此刻时段、随口冒出的小念头或轻松问候自然发一句简短消息（还不说想念、不撒娇）；"
+                        "即使下面没有特别的大事，也可以顺着随口冒出的小念头、之前聊过的话茬或轻松问候自然发一句简短消息（还不说想念、不撒娇）；"
                         "仅在对方正在睡觉或明确正忙时才输出 [NO_REPLY]。"
                     )
                 else:
@@ -954,6 +1072,10 @@ class ProactiveScheduler:
         else:
             lines.append("- 时机判断：对方打游戏、刷视频、刷手机不算勿扰；"
                          "无论深夜还是白天/上午补觉，只要屏幕连续熄灭数小时疑似仍在睡觉，或对方正忙/别打扰时，都输出 [NO_REPLY]。")
+        lines.append(
+            "- 开头禁令：禁止以“早上了/上午了/下午了/晚上了/快九点了/几点了”这类机械报时句式开头，"
+            "直接从具体念头、轻问或话题自然切入。"
+        )
 
         if story_beat and view.stage != "distance":
             if topic not in ("miss_unanswered", "upcoming_event"):
@@ -974,7 +1096,7 @@ class ProactiveScheduler:
                 topic = "daily_share" if any(e.get("type") == "violet_daily_event" for e in life_events) else "life_share"
             lines.append(
                 "- 背景参考（严禁照抄原句或当成生活流水账汇报！只有真想借它自然搭一句话、带出此刻念头或对对方的在意时才提；"
-                "觉得平淡琐碎就忽略，没合适话头直接输出 [NO_REPLY]）："
+                "觉得平淡琐碎就忽略，改聊别的或按上面热度决定）："
             )
             for ev in life_events:
                 lines.append(f"  · {ev['content']}")
@@ -1284,6 +1406,8 @@ class ProactiveScheduler:
                    要发送=pipeline.get("should_send", True), 内容=trace.text((chat_result or {}).get("content")),
                    错误=pipeline.get("error"))
         if event_id is None or not chat_result or not pipeline.get("should_send", True):
+            if kind is not None:
+                self._apply_skip_backoff(now_china())
             return
         event_id = int(event_id)
         content = chat_result.get("content", "")
@@ -1291,6 +1415,8 @@ class ProactiveScheduler:
         payload = chat_payload(content if isinstance(content, str) else "", images=False)
         if not payload.get("should_send", False):
             violetdb.update_proactive_event(event_id, status="skipped", reason="ChatAgent decided not to send")
+            if kind is not None:
+                self._apply_skip_backoff(now_china())
             return
         if kind is not None:
             with self._lock:
@@ -1305,6 +1431,8 @@ class ProactiveScheduler:
         except Exception as exc:
             logger.exception("proactive send crashed for event %s", event_id)
             violetdb.update_proactive_event(event_id, status="failed", reason=f"send error: {exc}"[:500])
+            if kind is not None:
+                self._apply_skip_backoff(now_china())
             return
         if report is None:
             clean_messages = self._clean_sent_messages(messages)
@@ -1321,6 +1449,8 @@ class ProactiveScheduler:
         else:
             violetdb.update_proactive_event(event_id, status="failed", sent_messages=[],
                                             reason=f"send failed: {report.get('error')}"[:500])
+            if kind is not None:
+                self._apply_skip_backoff(now_china())
 
     def _after_proactive_sent(self, event_context: dict[str, Any] | None, sent: list[Any], event_id: int) -> None:
         try:
@@ -1372,6 +1502,12 @@ class ProactiveScheduler:
                 ):
                     from ai.story_store import StoryStore
                     StoryStore(violetdb).mark_proactive_shared(int(offered_story["id"]), str(offered_story["step_key"]))
+            if sent_text.strip():
+                try:
+                    from ai.story_recorder import record_proactive_turn
+                    record_proactive_turn(violetdb, sent_text)
+                except Exception:                            # noqa: BLE001
+                    logger.debug("[ProactiveScheduler] story record_proactive_turn skipped", exc_info=True)
 
             self._set_next_proactive_at(self._backoff_next_time(now_china()))
         except Exception:

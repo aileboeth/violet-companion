@@ -75,8 +75,9 @@ class LifeScheduler:
         self._thread: threading.Thread | None = None
 
     _QUIET_STORY_OUTCOMES = frozenset({
-        "off", "waiting", "cooldown", "too_few_turns",
-        "waiting_user_at_climax", "waiting_user_engagement",
+        "off", "waiting", "cooldown", "too_few_turns", "too_early",
+        "waiting_user_at_climax", "waiting_user_engagement", "already_active",
+        "climax_in_progress", "busy",
     })
 
     def _tick_daily(self, scope: str) -> dict[str, Any]:
@@ -93,6 +94,11 @@ class LifeScheduler:
             return {"outcome": "error", "error": f"{exc.__class__.__name__}: {exc}"}
 
     def _tick_story(self, scope: str) -> str | None:
+        from ai.story_store import story_lock
+        lock = story_lock(self.db)
+        if not lock.acquire(blocking=False):
+            logger.debug("[story] %s: tick skipped (story lock busy)", scope)
+            return None
         try:
             from ai.story_director import StoryDirector
             story_out = StoryDirector(self.db).tick(self.clock())
@@ -102,6 +108,8 @@ class LifeScheduler:
                 return str(outcome)
         except Exception:                                     # noqa: BLE001
             logger.debug("[story] tick failed (%s)", scope, exc_info=True)
+        finally:
+            lock.release()
         return None
 
     def tick(self) -> dict[str, Any]:

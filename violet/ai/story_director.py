@@ -28,6 +28,7 @@ from ai.story_store import (
     effective_mode,
     normalize_outline,
     pace_params,
+    story_lock,
     story_pace,
     story_preference,
 )
@@ -266,6 +267,15 @@ class StoryDirector:
         )
         return int((row or {}).get("n") or 0)
 
+    def _first_owner_message_at(self) -> datetime | None:
+        from ai import context_cut
+        row = self.db.fetch_one(
+            "SELECT MIN(created_at) AS first_at FROM messages WHERE role = 'user' AND created_at >= ?",
+            (context_cut.owner_floor(),),
+        )
+        raw = (row or {}).get("first_at")
+        return parse_time(raw) if raw else None
+
     def _recent_chat_snippet(self, limit: int = 8) -> list[str]:
         from ai import context_cut
         rows = context_cut.owner_rows(self.db.get_recent_messages(limit=limit))
@@ -495,7 +505,7 @@ class StoryDirector:
                 f"你是故事导演，负责对照完整分章大纲，把故事线自然推进到第 {target_act or 2} 幕（{stage_goal}）。\n"
                 f"{rules}\n"
                 "硬性规则：\n"
-                "1. 严格承接已坐实的 canon_beats 与对方态度 user_role，绝不吃书；"
+                "1. 严格承接已坐实的 canon_beats 与对方态度 user_role，绝不吃书，已明确做过的表态或决定不再原地重复演绎，顺着已坐实进展向前推进；"
                 "已彻底完结的旧篇章（past_shared_memories）严禁把已解决的旧矛盾或旧反派再次拉回当前故事线当新阻碍。\n"
                 "2. 严格对齐 current_date 对应的当天日期与星期几：new_beat 只能写落在当前时间及之前的【幕后客观小事件/外部触发】（如她刚收到新短信或刚挂掉电话）；"
                 "严禁编造未来星期几的已发生钩子（如今天是周五时绝不可写“周六傍晚……”），"
@@ -589,101 +599,112 @@ class StoryDirector:
         prefer_free: bool = False,
         now_iso: str | None = None,
     ) -> dict[str, Any]:
-        mode = effective_mode(self.core)
-        if mode == "off":
-            return {"outcome": "off"}
-        ts = now_iso or self.db.now()
-        now_dt = parse_time(ts) or now_local()
+        with story_lock(self.db):
+            mode = effective_mode(self.core)
+            if mode == "off":
+                return {"outcome": "off"}
+            ts = now_iso or self.db.now()
+            now_dt = parse_time(ts) or now_local()
 
-        existing = self.store.active_arc()
-        if existing:
+            existing = self.store.active_arc()
+            if existing:
+                if not force:
+                    return {"outcome": "already_active", "arc": existing}
+                self.store.abandon_arc(existing["id"], reason="开启了新的故事线", now=ts)
+
+            cfg = pace_params()
             if not force:
-                return {"outcome": "already_active", "arc": existing}
-            self.store.abandon_arc(existing["id"], reason="开启了新的故事线", now=ts)
-
-        cfg = pace_params()
-        if not force:
-            if self._owner_turn_count() < int(cfg["min_turns_to_start"]):
-                return {"outcome": "too_few_turns"}
-            if not self._cooldown_ready(now_dt):
-                return {"outcome": "cooldown"}
-            last_done = self.store.latest_finished()
-            if last_done:
-                since_iso = str(last_done.get("resolved_at") or last_done.get("updated_at") or "")
-                if since_iso and self._owner_turn_count_since(since_iso) < 2:
+                if self._owner_turn_count() < int(cfg["min_turns_to_start"]):
+                    return {"outcome": "too_few_turns"}
+                if not self._cooldown_ready(now_dt):
                     return {"outcome": "cooldown"}
+                last_done = self.store.latest_finished()
+                if last_done:
+                    since_iso = str(last_done.get("resolved_at") or last_done.get("updated_at") or "")
+                    if since_iso and self._owner_turn_count_since(since_iso) < 2:
+                        return {"outcome": "cooldown"}
+                else:
+                    min_first_hours = float(cfg.get("min_hours_since_first_chat") or 0.0)
+                    if min_first_hours > 0:
+                        first_dt = self._first_owner_message_at()
+                        if first_dt is None or (now_dt - first_dt) < timedelta(hours=min_first_hours):
+                            return {"outcome": "too_early"}
 
-        used = self.store.used_seed_keys()
-        unused_seeds = [
-            s for s in self.core.story_seeds
-            if str(s.get("key") or "") not in used
-            and (mode == "drama" or str(s.get("tone") or "drama") == "light")
-        ]
-        cur_stage = self._current_stage_index()
-        if force:
-            seeds = list(unused_seeds)
-        else:
-            seeds = [
-                s for s in unused_seeds
-                if cur_stage >= max(0, int(s.get("stage_min") or 0) - 1)
-                and not (cur_stage == 0 and int(s.get("stage_min") or 0) >= 2)
+            used = self.store.used_seed_keys()
+            unused_seeds = [
+                s for s in self.core.story_seeds
+                if str(s.get("key") or "") not in used
+                and (mode == "drama" or str(s.get("tone") or "drama") == "light")
             ]
-            seeds.sort(key=lambda s: 0 if int(s.get("stage_min") or 0) <= cur_stage else 1)
-            if not prefer_free and unused_seeds and not seeds:
-                return {"outcome": "stage_gated", "cur_stage": cur_stage}
-        chosen_seed = None if (prefer_free or not seeds) else seeds[0]
-        draft = self._llm_new_arc(mode, chosen_seed, now_iso=ts)
+            cur_stage = self._current_stage_index()
+            if force:
+                seeds = list(unused_seeds)
+            else:
+                seeds = [
+                    s for s in unused_seeds
+                    if cur_stage >= max(0, int(s.get("stage_min") or 0) - 1)
+                    and not (cur_stage == 0 and int(s.get("stage_min") or 0) >= 2)
+                ]
+                seeds.sort(key=lambda s: 0 if int(s.get("stage_min") or 0) <= cur_stage else 1)
+                if not prefer_free and unused_seeds and not seeds:
+                    return {"outcome": "stage_gated", "cur_stage": cur_stage}
+            chosen_seed = None if (prefer_free or not seeds) else seeds[0]
+            draft = self._llm_new_arc(mode, chosen_seed, now_iso=ts)
 
-        default_dir = (
-            "在对方陪伴与支持下温暖化解，彼此更加信任。"
-            if persona_policy.story_ending() == "he"
-            else "顺着两人的真实互动与选择自然推进并收束。"
-        )
-        if draft:
-            arc_key = f"seed:{chosen_seed['key']}" if chosen_seed else f"free:{ts[:19]}"
-            source = "seed" if chosen_seed else "free"
-            tone = str((chosen_seed or {}).get("tone") or mode)
-            stage_min = int((chosen_seed or {}).get("stage_min") or (1 if mode == "light" else 1))
-            arc = self.store.create_arc(
-                arc_key=arc_key,
-                source=source,
-                title=draft["title"],
-                tone=tone,
-                stage_min=stage_min,
-                premise=draft["premise"],
-                he_direction=draft.get("he_direction") or (chosen_seed or {}).get("he_direction") or default_dir,
-                open_hook=draft["open_hook"],
-                outline=draft.get("outline"),
-                current_act=1,
-                next_turn_brief=draft.get("next_turn_brief") or "",
-                status="seeded",
-                now=ts,
+            default_dir = (
+                "在对方陪伴与支持下温暖化解，彼此更加信任。"
+                if persona_policy.story_ending() == "he"
+                else "顺着两人的真实互动与选择自然推进并收束。"
             )
-            return {"outcome": "started", "source": source, "used_llm": True, "arc": arc}
+            if draft:
+                arc_key = f"seed:{chosen_seed['key']}" if chosen_seed else f"free:{ts[:19]}"
+                source = "seed" if chosen_seed else "free"
+                tone = str((chosen_seed or {}).get("tone") or mode)
+                stage_min = int((chosen_seed or {}).get("stage_min") or (1 if mode == "light" else 1))
+                arc, inserted = self.store._create_arc_ex(
+                    arc_key=arc_key,
+                    source=source,
+                    title=draft["title"],
+                    tone=tone,
+                    stage_min=stage_min,
+                    premise=draft["premise"],
+                    he_direction=draft.get("he_direction") or (chosen_seed or {}).get("he_direction") or default_dir,
+                    open_hook=draft["open_hook"],
+                    outline=draft.get("outline"),
+                    current_act=1,
+                    next_turn_brief=draft.get("next_turn_brief") or "",
+                    status="seeded",
+                    now=ts,
+                )
+                if not inserted:
+                    return {"outcome": "already_active", "arc": arc}
+                return {"outcome": "started", "source": source, "used_llm": True, "arc": arc}
 
-        if chosen_seed:
-            seed_title = str(chosen_seed["title"])
-            seed_premise = str(chosen_seed.get("premise") or "")
-            seed_hook = str(chosen_seed.get("initial_hook") or "")
-            seed_he = str(chosen_seed.get("he_direction") or default_dir)
-            arc = self.store.create_arc(
-                arc_key=f"seed:{chosen_seed['key']}",
-                source="seed",
-                title=seed_title,
-                tone=str(chosen_seed.get("tone") or mode),
-                stage_min=int(chosen_seed.get("stage_min") or 1),
-                premise=seed_premise,
-                he_direction=seed_he,
-                open_hook=seed_hook,
-                outline=_fallback_outline_from_seed(seed_title, seed_premise, seed_hook, seed_he),
-                current_act=1,
-                next_turn_brief=_fallback_next_turn_brief(seed_title, seed_hook),
-                status="seeded",
-                now=ts,
-            )
-            return {"outcome": "started", "source": "seed", "used_llm": False, "arc": arc}
+            if chosen_seed:
+                seed_title = str(chosen_seed["title"])
+                seed_premise = str(chosen_seed.get("premise") or "")
+                seed_hook = str(chosen_seed.get("initial_hook") or "")
+                seed_he = str(chosen_seed.get("he_direction") or default_dir)
+                arc, inserted = self.store._create_arc_ex(
+                    arc_key=f"seed:{chosen_seed['key']}",
+                    source="seed",
+                    title=seed_title,
+                    tone=str(chosen_seed.get("tone") or mode),
+                    stage_min=int(chosen_seed.get("stage_min") or 1),
+                    premise=seed_premise,
+                    he_direction=seed_he,
+                    open_hook=seed_hook,
+                    outline=_fallback_outline_from_seed(seed_title, seed_premise, seed_hook, seed_he),
+                    current_act=1,
+                    next_turn_brief=_fallback_next_turn_brief(seed_title, seed_hook),
+                    status="seeded",
+                    now=ts,
+                )
+                if not inserted:
+                    return {"outcome": "already_active", "arc": arc}
+                return {"outcome": "started", "source": "seed", "used_llm": False, "arc": arc}
 
-        return {"outcome": "no_model_for_freeform"}
+            return {"outcome": "no_model_for_freeform"}
 
     def advance_arc(
         self,
@@ -692,41 +713,101 @@ class StoryDirector:
         force: bool = False,
         now_iso: str | None = None,
     ) -> dict[str, Any]:
-        mode = effective_mode(self.core)
-        if mode == "off":
-            return {"outcome": "off"}
-        ts = now_iso or self.db.now()
-        arc = self.store.get(arc_id) if arc_id is not None else self.store.active_arc()
-        if not arc or arc["status"] not in _NEXT_STATUS:
-            return self.start_new_arc(force=force, now_iso=ts)
+        with story_lock(self.db):
+            mode = effective_mode(self.core)
+            if mode == "off":
+                return {"outcome": "off"}
+            ts = now_iso or self.db.now()
+            arc = self.store.get(arc_id) if arc_id is not None else self.store.active_arc()
+            if not arc or arc["status"] not in _NEXT_STATUS:
+                return self.start_new_arc(force=force, now_iso=ts)
 
-        if not self._stage_allows_advance(arc, force=force):
-            return {"outcome": "stage_gated", "arc": arc, "stage_min": arc.get("stage_min")}
+            if not self._stage_allows_advance(arc, force=force):
+                return {"outcome": "stage_gated", "arc": arc, "stage_min": arc.get("stage_min")}
 
-        outline = arc.get("outline") or {}
-        acts = outline.get("acts") or []
-        cur_act = max(1, int(arc.get("current_act") or 1))
-        if acts and cur_act < len(acts):
-            target_act = cur_act + 1
-            next_entry = acts[target_act - 1]
-            target = str(next_entry.get("stage") or "").strip().lower()
-            if target not in ("active", "climax", "resolved"):
+            outline = arc.get("outline") or {}
+            acts = outline.get("acts") or []
+            cur_act = max(1, int(arc.get("current_act") or 1))
+            if acts and cur_act < len(acts):
+                target_act = cur_act + 1
+                next_entry = acts[target_act - 1]
+                target = str(next_entry.get("stage") or "").strip().lower()
+                if target not in ("active", "climax", "resolved"):
+                    target = _NEXT_STATUS[arc["status"]]
+            else:
+                target_act = cur_act + 1
                 target = _NEXT_STATUS[arc["status"]]
-        else:
-            target_act = cur_act + 1
-            target = _NEXT_STATUS[arc["status"]]
 
-        out = self._llm_advance(arc, target, target_act=target_act, now_iso=ts)
+            out = self._llm_advance(arc, target, target_act=target_act, now_iso=ts)
 
-        if target == "resolved":
+            if target == "resolved":
+                is_he = persona_policy.story_ending() == "he"
+                fallback_beat = (
+                    f"在对方的陪伴下，顺利渡过了「{arc['title']}」"
+                    if is_he
+                    else f"「{arc['title']}」在两人的互动中告一段落"
+                )
+                fallback_summary = (
+                    f"一起面对并温暖化解了「{arc['title']}」"
+                    if is_he
+                    else f"和对方一起经历了「{arc['title']}」"
+                )
+                final_beat = str((out or {}).get("final_beat") or "").strip() or (
+                    arc.get("he_direction") or fallback_beat
+                )[:75]
+                summary = str((out or {}).get("resolved_summary") or "").strip() or fallback_summary
+                resolved = self.store.resolve_arc(arc["id"], summary, final_beat=final_beat, boost_mood=True, now=ts)
+                return {"outcome": "resolved", "used_llm": bool(out), "arc": resolved}
+
+            next_outline = _merge_revised_acts(
+                outline,
+                (out or {}).get("revised_future_acts"),
+                current_act=target_act,
+                target_status=target,
+                locked_through=cur_act,
+            )
+            next_act_obj = current_act_entry({"outline": next_outline, "current_act": target_act})
+            new_beat = str((out or {}).get("new_beat") or "").strip()
+            new_hook = str((out or {}).get("open_hook") or "").strip()
+            new_brief = str((out or {}).get("next_turn_brief") or "").strip()
+            if not new_hook:
+                new_hook = (
+                    str(next_act_obj.get("summary") or "")[:90]
+                    if next_act_obj and next_act_obj.get("summary")
+                    else (
+                        arc["premise"][:90]
+                        if target == "active"
+                        else (arc.get("he_direction") or "这件事到了必须做出选择的时刻，心里很希望听听你的想法")[:90]
+                    )
+                )
+            updated = self.store.append_update(
+                arc["id"],
+                canon_beat=new_beat or None,
+                open_hook=new_hook,
+                status=target,
+                outline=next_outline,
+                current_act=target_act,
+                next_turn_brief=new_brief or None,
+                advanced=True,
+                now=ts,
+            )
+            return {"outcome": "advanced", "status": target, "current_act": target_act, "used_llm": bool(out), "arc": updated}
+
+    def resolve_now(self, arc_id: int | None = None, *, now_iso: str | None = None) -> dict[str, Any]:
+        with story_lock(self.db):
+            ts = now_iso or self.db.now()
+            arc = self.store.get(arc_id) if arc_id is not None else self.store.active_arc()
+            if not arc or arc["status"] not in _NEXT_STATUS:
+                return {"outcome": "no_active_arc"}
+            out = self._llm_advance(arc, "resolved", now_iso=ts)
             is_he = persona_policy.story_ending() == "he"
             fallback_beat = (
-                f"在对方的陪伴下，顺利渡过了「{arc['title']}」"
+                f"和对方一起温暖化解了「{arc['title']}」"
                 if is_he
                 else f"「{arc['title']}」在两人的互动中告一段落"
             )
             fallback_summary = (
-                f"一起面对并温暖化解了「{arc['title']}」"
+                f"和对方一起平稳渡过了「{arc['title']}」"
                 if is_he
                 else f"和对方一起经历了「{arc['title']}」"
             )
@@ -737,116 +818,127 @@ class StoryDirector:
             resolved = self.store.resolve_arc(arc["id"], summary, final_beat=final_beat, boost_mood=True, now=ts)
             return {"outcome": "resolved", "used_llm": bool(out), "arc": resolved}
 
-        next_outline = _merge_revised_acts(
-            outline,
-            (out or {}).get("revised_future_acts"),
-            current_act=target_act,
-            target_status=target,
-            locked_through=cur_act,
-        )
-        next_act_obj = current_act_entry({"outline": next_outline, "current_act": target_act})
-        new_beat = str((out or {}).get("new_beat") or "").strip()
-        new_hook = str((out or {}).get("open_hook") or "").strip()
-        new_brief = str((out or {}).get("next_turn_brief") or "").strip()
-        if not new_hook:
-            new_hook = (
-                str(next_act_obj.get("summary") or "")[:90]
-                if next_act_obj and next_act_obj.get("summary")
-                else (
-                    arc["premise"][:90]
-                    if target == "active"
-                    else (arc.get("he_direction") or "这件事到了必须做出选择的时刻，心里很希望听听你的想法")[:90]
-                )
-            )
-        updated = self.store.append_update(
-            arc["id"],
-            canon_beat=new_beat or None,
-            open_hook=new_hook,
-            status=target,
-            outline=next_outline,
-            current_act=target_act,
-            next_turn_brief=new_brief or None,
-            advanced=True,
-            now=ts,
-        )
-        return {"outcome": "advanced", "status": target, "current_act": target_act, "used_llm": bool(out), "arc": updated}
+    def _climax_ready_to_resolve(
+        self,
+        arc: dict[str, Any],
+        *,
+        now_dt: datetime,
+        ready_hint: bool = False,
+        from_tick: bool = False,
+    ) -> bool:
+        """Whether a climax arc has sustained user engagement & clear stance enough for fallback resolution.
 
-    def resolve_now(self, arc_id: int | None = None, *, now_iso: str | None = None) -> dict[str, Any]:
-        ts = now_iso or self.db.now()
-        arc = self.store.get(arc_id) if arc_id is not None else self.store.active_arc()
-        if not arc or arc["status"] not in _NEXT_STATUS:
-            return {"outcome": "no_active_arc"}
-        out = self._llm_advance(arc, "resolved", now_iso=ts)
-        is_he = persona_policy.story_ending() == "he"
-        fallback_beat = (
-            f"和对方一起温暖化解了「{arc['title']}」"
-            if is_he
-            else f"「{arc['title']}」在两人的互动中告一段落"
-        )
-        fallback_summary = (
-            f"和对方一起平稳渡过了「{arc['title']}」"
-            if is_he
-            else f"和对方一起经历了「{arc['title']}」"
-        )
-        final_beat = str((out or {}).get("final_beat") or "").strip() or (
-            arc.get("he_direction") or fallback_beat
-        )[:75]
-        summary = str((out or {}).get("resolved_summary") or "").strip() or fallback_summary
-        resolved = self.store.resolve_arc(arc["id"], summary, final_beat=final_beat, boost_mood=True, now=ts)
-        return {"outcome": "resolved", "used_llm": bool(out), "arc": resolved}
-
-    def tick(self, now: datetime | None = None) -> dict[str, Any]:
-        """Background periodic check (called from LifeScheduler.tick() per scope)."""
-        if effective_mode(self.core) == "off":
-            return {"outcome": "off"}
-        now_dt = (
-            (parse_time(now.isoformat()) or now)
-            if (now is not None and now.tzinfo is None)
-            else (now or now_local())
-        )
-        ts = now_dt.isoformat()
-        arc = self.store.active_arc()
-        if not arc:
-            return self.start_new_arc(force=False, now_iso=ts)
-
-        # Background upgrade for static fallback outlines once LLM recovers (30m cooldown).
-        if arc.get("status") == "seeded" and (arc.get("outline") or {}).get("is_fallback"):
-            updated_dt = parse_time(arc.get("updated_at") or arc.get("created_at"))
-            if updated_dt is None or (now_dt - updated_dt) >= timedelta(minutes=30):
-                upgraded = self._try_upgrade_fallback_outline(arc, ts)
-                if upgraded is not None:
-                    return upgraded
-
-        # Never auto-advance an unengaged arc behind the user's back on wall-clock ticks.
-        if int(arc.get("turns_engaged") or 0) == 0:
-            return {"outcome": "waiting_user_engagement", "arc_id": arc["id"]}
-
-        cfg = pace_params()
-        # Even in fast pace, background ticks wait at least 6h so idle time doesn't auto-finish a story unread.
-        min_hours = max(6.0, float(cfg["advance_hours"]))
-        last_adv = parse_time(arc.get("last_advanced_at"))
-        if last_adv is not None and (now_dt - last_adv) < timedelta(hours=min_hours):
-            return {"outcome": "waiting", "arc_id": arc["id"]}
-        # Do not auto-resolve climax in background without the user participating in chat!
-        if arc["status"] == "climax":
-            return {"outcome": "waiting_user_at_climax", "arc_id": arc["id"]}
-        return self.advance_arc(arc["id"], force=False, now_iso=ts)
-
-    def maybe_advance_after_chat(self, *, ready_hint: bool = False, now_iso: str | None = None) -> dict[str, Any]:
-        """Chat-driven check called right after StoryRecorder runs."""
-        if effective_mode(self.core) == "off":
-            return {"outcome": "off"}
-        ts = now_iso or self.db.now()
-        arc = self.store.active_arc()
-        if not arc:
-            return self.start_new_arc(force=False, now_iso=ts)
+        Never silently resolves an unengaged climax: requires sustained turns_engaged and real user stance/progress.
+        """
+        if str(arc.get("status") or "") != "climax":
+            return False
         cfg = pace_params()
         threshold = max(1, int(cfg["chat_turns_to_advance"]))
         engaged = int(arc.get("turns_engaged") or 0)
-        should_step = bool(ready_hint) or engaged >= threshold
-        if not should_step:
-            return {"outcome": "steady", "arc_id": arc["id"]}
-        # Climax resolves only when StoryRecorder explicitly saw resolution (resolved_now) or after sustained climax engagement.
-        if arc["status"] == "climax":
-            return {"outcome": "climax_in_progress", "arc_id": arc["id"]}
-        return self.advance_arc(arc["id"], force=False, now_iso=ts)
+        if engaged < max(3, threshold + 1):
+            return False
+
+        user_role = str(arc.get("user_role") or "").strip()
+        revealed = arc.get("revealed_beats") or []
+        canon = arc.get("canon_beats") or []
+        has_stance = bool(user_role)
+        has_progress = has_stance or len(revealed) >= 2 or len(canon) >= 2
+        if not has_progress:
+            return False
+
+        last_adv_iso = str(arc.get("last_advanced_at") or "").strip()
+        last_adv_dt = parse_time(last_adv_iso)
+        updated_dt = parse_time(arc.get("updated_at") or last_adv_iso)
+        elapsed_hours = ((now_dt - last_adv_dt).total_seconds() / 3600.0) if last_adv_dt is not None else 0.0
+        idle_hours = ((now_dt - updated_dt).total_seconds() / 3600.0) if updated_dt is not None else elapsed_hours
+        climax_user_turns = self._owner_turn_count_since(last_adv_iso) if last_adv_iso else 0
+        proactive_shared_climax = str(arc.get("proactive_shared_step") or "").startswith("climax:")
+
+        if from_tick:
+            if not has_stance:
+                return False
+            if proactive_shared_climax:
+                need_hours = max(12.0, float(cfg["advance_hours"]))
+                return elapsed_hours >= need_hours and idle_hours >= 6.0
+            need_engaged = max(4, threshold + 2)
+            need_hours = max(24.0, float(cfg["advance_hours"]) * 2.0)
+            return (
+                engaged >= need_engaged
+                and (climax_user_turns >= 2 or engaged >= threshold + 3)
+                and elapsed_hours >= need_hours
+                and idle_hours >= 12.0
+            )
+
+        if ready_hint and has_stance:
+            return True
+        if proactive_shared_climax and has_stance:
+            return True
+        if engaged >= threshold + 3 and has_progress:
+            return True
+        if has_stance and climax_user_turns >= 3 and engaged >= threshold + 2:
+            return True
+        if has_stance and engaged >= threshold + 2 and elapsed_hours >= max(12.0, float(cfg["advance_hours"])):
+            return True
+        return False
+
+    def tick(self, now: datetime | None = None) -> dict[str, Any]:
+        """Background periodic check (called from LifeScheduler.tick() per scope)."""
+        with story_lock(self.db):
+            if effective_mode(self.core) == "off":
+                return {"outcome": "off"}
+            now_dt = (
+                (parse_time(now.isoformat()) or now)
+                if (now is not None and now.tzinfo is None)
+                else (now or now_local())
+            )
+            ts = now_dt.isoformat()
+            self.store.dedup_active_arcs(now=ts)
+            arc = self.store.active_arc()
+            if not arc:
+                return self.start_new_arc(force=False, now_iso=ts)
+
+            # Background upgrade for static fallback outlines once LLM recovers (30m cooldown).
+            if arc.get("status") == "seeded" and (arc.get("outline") or {}).get("is_fallback"):
+                updated_dt = parse_time(arc.get("updated_at") or arc.get("created_at"))
+                if updated_dt is None or (now_dt - updated_dt) >= timedelta(minutes=30):
+                    upgraded = self._try_upgrade_fallback_outline(arc, ts)
+                    if upgraded is not None:
+                        return upgraded
+
+            # Never auto-advance an unengaged arc behind the user's back on wall-clock ticks.
+            if int(arc.get("turns_engaged") or 0) == 0:
+                return {"outcome": "waiting_user_engagement", "arc_id": arc["id"]}
+
+            cfg = pace_params()
+            # Even in fast pace, background ticks wait at least 6h so idle time doesn't auto-finish a story unread.
+            min_hours = max(6.0, float(cfg["advance_hours"]))
+            last_adv = parse_time(arc.get("last_advanced_at"))
+            if last_adv is not None and (now_dt - last_adv) < timedelta(hours=min_hours):
+                return {"outcome": "waiting", "arc_id": arc["id"]}
+            if arc["status"] == "climax":
+                if self._climax_ready_to_resolve(arc, now_dt=now_dt, from_tick=True):
+                    return self.resolve_now(arc["id"], now_iso=ts)
+                return {"outcome": "waiting_user_at_climax", "arc_id": arc["id"]}
+            return self.advance_arc(arc["id"], force=False, now_iso=ts)
+
+    def maybe_advance_after_chat(self, *, ready_hint: bool = False, now_iso: str | None = None) -> dict[str, Any]:
+        """Chat-driven check called right after StoryRecorder runs."""
+        with story_lock(self.db):
+            if effective_mode(self.core) == "off":
+                return {"outcome": "off"}
+            ts = now_iso or self.db.now()
+            now_dt = parse_time(ts) or now_local()
+            arc = self.store.active_arc()
+            if not arc:
+                return self.start_new_arc(force=False, now_iso=ts)
+            cfg = pace_params()
+            threshold = max(1, int(cfg["chat_turns_to_advance"]))
+            engaged = int(arc.get("turns_engaged") or 0)
+            should_step = bool(ready_hint) or engaged >= threshold
+            if not should_step:
+                return {"outcome": "steady", "arc_id": arc["id"]}
+            if arc["status"] == "climax":
+                if self._climax_ready_to_resolve(arc, now_dt=now_dt, ready_hint=ready_hint, from_tick=False):
+                    return self.resolve_now(arc["id"], now_iso=ts)
+                return {"outcome": "climax_in_progress", "arc_id": arc["id"]}
+            return self.advance_arc(arc["id"], force=False, now_iso=ts)

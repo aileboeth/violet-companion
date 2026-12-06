@@ -211,6 +211,7 @@ class MemoryAgent(BaseAgent):
     system_prompt_env_key = "MEMORY_LLM_PROMPT"
     default_prompt_file = "persona/prompts/memory.txt"
     temperature_env_key = "MEMORY_LLM_MODEL_TEMPERATURE"
+    default_reasoning_effort = "low"
     default_system_prompt = (
         "You are a memory evaluation assistant. "
         "Analyze the conversation and determine whether it contains information "

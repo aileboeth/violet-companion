@@ -308,10 +308,26 @@ class ChatCompletionsAdapter(HttpAdapterBase):
             # 0.7.46 (user: telegram 表情包她看不到 -- the description stopped at "以下是实际看到的内容： *"): 500 tokens
             # was too few for thinking models, whose reasoning eats the budget. Bigger default + one retry when cut.
             body["max_tokens"] = int(self.entry.options.get("max_tokens", 1500))
+            effort = str(self.entry.options.get("reasoning_effort", "low") or "").strip().lower()
+            if effort and effort not in ("off", "default"):
+                body.setdefault("reasoning_effort", effort)
         for key, value in (self.entry.options.get("extra_body") or {}).items():
             body.setdefault(key, value)                    # e.g. {"modalities": ["image", "text"]} once confirmed
         json_body, extra_headers = _prepare_chat_payload(body)
-        payload = self._post("/chat/completions", request, json_body=json_body, extra_headers=extra_headers)
+        try:
+            payload = self._post("/chat/completions", request, json_body=json_body, extra_headers=extra_headers)
+        except AdapterError as exc:
+            if exc.code in ("http_400", "http_422") and "reasoning_effort" in json_body:
+                retry_base = {k: v for k, v in body.items() if k != "reasoning_effort"}
+                retry_json, retry_headers = _prepare_chat_payload(retry_base)
+                retry_json.pop("reasoning_effort", None)
+                payload = self._post("/chat/completions", request, json_body=retry_json, extra_headers=retry_headers)
+                from ai import model_params as _mp
+                _mp._REFUSED.add((self.entry.model_id, "reasoning_effort"))
+                body = retry_base
+                json_body, extra_headers = retry_json, retry_headers
+            else:
+                raise
         if request.kind == "vision_analyze" and _cut_short(payload) and body.get("max_tokens"):
             body["max_tokens"] = min(int(body["max_tokens"]) * 3, 6000)
             retry_body, retry_headers = _prepare_chat_payload(body)

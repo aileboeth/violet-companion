@@ -51,6 +51,31 @@ _CLOSING_RE = re.compile(
     r"(?:晚安|早点睡|去睡了|先睡了|睡了哈|拜拜|再见|先忙了|去忙了|回头聊|回聊|下次聊|明天见|早八见|先撤了|88|886)"
 )
 
+# High-sensitivity / boundary / identity / strong-emotion cues that should never be fast-skipped
+_HIGH_SENSITIVITY_RE = re.compile(
+    r"(不舒服|别问了?|别提|换个话题|不想聊|别演了|真人|机器人|\bai\b|人工智能|"
+    r"生气|讨厌|烦死|吵架|分手|表白|喜欢你|难过|不开心|崩溃|哭了?|委屈|心事|"
+    r"陪着你|别担心|别怕|没事吧|怎么了|怎么想|怎么选|决定|答应|拒绝|撑腰)",
+    re.I,
+)
+
+# Short everyday greetings / phatic replies that do not need a synchronous Layer 1 LLM round-trip
+_SHORT_CASUAL_PHRASES = frozenset({
+    "在吗", "在不在", "干啥", "干啥呢", "在干啥", "干嘛", "干嘛呢", "在干嘛", "忙啥", "忙啥呢", "在忙吗", "忙吗",
+    "早", "早安", "早上好", "上午好", "中午好", "下午好", "晚上好", "午安", "晚安",
+    "这么早", "起这么早", "起得好早", "好早", "还没睡", "睡了吗", "睡了没",
+    "吃了吗", "吃饭了吗", "吃饭没", "下课了吗", "下班了吗",
+    "你好", "嗨", "哈喽", "hello", "hi", "hey", "yo",
+    "支持你", "加油", "辛苦了", "没事", "没事儿", "没关系", "不用谢", "不客气",
+    "谢谢", "谢谢你", "感谢", "多谢", "好吧", "行吧", "好呀", "好哒", "好滴",
+    "可以", "可以呀", "没问题", "还行", "还好", "还好吧", "挺好的", "真好",
+    "不错", "不错呀", "厉害", "笑死", "笑死我了", "哈哈我也是", "我也是",
+    "确实", "有道理", "懂了", "明白了", "知道了", "收到", "了解",
+    "是吗", "真的吗", "真的假的", "然后呢", "还有呢", "拍拍你", "抱抱", "摸摸头",
+})
+_PUNCT_STRIP_RE = re.compile(r"[\s，。！？,.!?~～…、]+")
+_TRAIL_PARTICLE_RE = re.compile(r"[呀啊呢吧啦哦哈噢滴哒]+$")
+
 # Sliding-window timeout circuit breaker for fallback (non-dedicated) decision models
 _CB_LOCK = threading.Lock()
 _CB_WINDOW_SECONDS = 15 * 60.0
@@ -166,6 +191,29 @@ def _is_closing_or_ack(msg: str) -> bool:
     return False
 
 
+def _is_mundane_short_chat(msg: str) -> bool:
+    """Fast zero-LLM heuristic for short casual greetings/acks with no tool or high-sensitivity cues."""
+    text = (msg or "").strip()
+    if not text:
+        return True
+    if _COMPLEX_INTENT_RE.search(text) or _HIGH_SENSITIVITY_RE.search(text):
+        return False
+    if _is_closing_or_ack(text):
+        return True
+    cleaned = _PUNCT_STRIP_RE.sub("", text.lower())
+    if not cleaned:
+        return True
+    if len(cleaned) <= 10:
+        if cleaned in _SHORT_CASUAL_PHRASES:
+            return True
+        trimmed = _TRAIL_PARTICLE_RE.sub("", cleaned)
+        if trimmed and trimmed in _SHORT_CASUAL_PHRASES:
+            return True
+        if len(cleaned) > 1 and cleaned[-1] == "嘛" and cleaned[:-1] in _SHORT_CASUAL_PHRASES:
+            return True
+    return False
+
+
 def _should_probe_seeded(db, arc: dict[str, Any], msg: str) -> bool:
     if str(arc.get("status") or "") != "seeded":
         return False
@@ -220,21 +268,30 @@ def should_decide(
         return False, "no_model"
     if _circuit_open():
         return False, "timeout_circuit_open"
-    if mode == "always":
-        return True, "mode_always"
-
-    # mode == "smart" (Option A)
     msg = (user_message or "").strip()
     if not msg:
         return False, "empty_message"
 
+    if mode == "always":
+        if nothing_to_remember(msg) and not _COMPLEX_INTENT_RE.search(msg) and not _HIGH_SENSITIVITY_RE.search(msg):
+            return False, "mundane_fast_path"
+        return True, "mode_always"
+
+    # mode == "smart" (Option A)
     if effective_mode(core) != "off":
         arc = active_arc if active_arc is not None else StoryStore(db).active_arc()
         if arc:
-            if arc.get("status") == "climax":
-                return True, "story_climax"
             if might_touch_story(arc, msg, ""):
-                return True, "story_signal"
+                return True, "story_climax" if arc.get("status") == "climax" else "story_signal"
+            if _is_mundane_short_chat(msg):
+                return False, "mundane_fast_path"
+            if arc.get("status") == "climax":
+                if _HIGH_SENSITIVITY_RE.search(msg) or _COMPLEX_INTENT_RE.search(msg):
+                    return True, "story_climax"
+                for recent_reply in _recent_assistant_texts(db, limit=2):
+                    if might_touch_story(arc, "", recent_reply):
+                        return True, "story_climax"
+                return False, "mundane_fast_path"
             if int(arc.get("turns_engaged") or 0) > 0:
                 for recent_reply in _recent_assistant_texts(db, limit=2):
                     if might_touch_story(arc, "", recent_reply):
@@ -247,13 +304,10 @@ def should_decide(
 
 def available_tool_hints(db, direct_tools: list[str] | None = None) -> list[str]:
     """Return real tool names currently available to ChatAgent so Layer 1 only suggests valid tools."""
-    from ai import mood, owner_tools, stickers
+    from ai import mood, stickers
     from ai.images.service import images_enabled
 
-    names: list[str] = []
-    if owner_tools.has_memories(db):
-        names.append("query_memory")
-    names.extend(["set_reminder", "cancel_reminder"])
+    names: list[str] = ["query_memory", "set_reminder", "cancel_reminder"]
     if mood.enabled():
         names.append("note_feeling")
     if stickers.enabled() and db.fetch_one("SELECT 1 FROM stickers WHERE enabled = 1 LIMIT 1"):
@@ -392,7 +446,8 @@ def decide_turn(
         "response_plan 写法红线：\n"
         "1. 严禁在 response_plan 或 character_note 中规定小说式物理动作/舞台指令（如“攥着发绳/按灭屏幕/低头看手机/指尖发凉/红着眼眶”等第三人称或文字剧动作描写），微信聊天只靠自然口语、停顿和措辞传达情绪。\n"
         "2. 写 response_plan 前先核对 recent_chat，严禁重复最近几轮已经问过的收尾问句（例如刚问过“今晚还忙吗”，绝不再问“今晚还有事要忙吗”）。\n"
-        "3. suggested_tools 只能从 available_tools 里挑选确实需要的工具名，不需要工具就输出空数组 []。\n"
+        "3. suggested_tools 只能从 available_tools 里挑选确实需要的工具名，不需要工具就输出空数组 []；"
+        "仅在对方真心大夸/哄好或认真凶/嫌弃导致情绪明显波动时才建议 note_feeling，普通关心、客套寒暄或平淡对话不要建议它。\n"
         "只输出一个紧凑 JSON 对象：\n"
         '{"story_relevance": "none|subtle|direct", '
         f'"act_action": "hold|reveal_hint|advance_act|climax_push|{resolve_action}|pause_for_user", '

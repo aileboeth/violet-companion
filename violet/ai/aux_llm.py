@@ -29,7 +29,7 @@ from datetime import timedelta
 from typing import Any
 
 from ai.memory_model import parse_time
-from ai.model_params import extract_json_object, provider as model_provider
+from ai.model_params import CACHE_MARK, extract_json_object, provider as model_provider
 
 logger = logging.getLogger("violet.aux_llm")
 
@@ -60,7 +60,7 @@ class AuxLLMConfig:
     max_calls_per_day: int = 10
     max_tokens_per_day: int = 20000
     max_calls_per_week: int | None = None
-    reasoning_effort: str = ""
+    reasoning_effort: str = "low"
     fallback_model: str = ""
 
 
@@ -171,14 +171,22 @@ class AuxLLM:
             if not self.budget_left(new_request=attempt == 1):
                 raise BudgetExceeded(f"{self.config.purpose}: daily/weekly budget used up")
             started = time.monotonic()
+            cached_messages: list[dict[str, Any]] = []
+            for idx, m in enumerate(messages):
+                if idx == 0 and isinstance(m, dict) and m.get("role") == "system" and CACHE_MARK not in m:
+                    cached_messages.append({**m, CACHE_MARK: True})
+                else:
+                    cached_messages.append(m)
             req: dict[str, Any] = {
                 "model": model_name,
-                "messages": messages,
+                "messages": cached_messages,
                 "temperature": self.config.temperature,
                 "max_tokens": max_tokens,
+                "cache_key": f"violet-aux-{self.config.purpose}",
             }
-            if self.config.reasoning_effort:
-                req["reasoning_effort"] = self.config.reasoning_effort
+            effort = str(self.config.reasoning_effort or "").strip().lower()
+            if effort and effort not in ("off", "default"):
+                req["reasoning_effort"] = effort
             future = executor.submit(lambda r=req, m=model_name: self._invoke_completion(m, r))
             try:
                 response = future.result(timeout=self.config.timeout_seconds)

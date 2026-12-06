@@ -359,6 +359,7 @@ class BaseAgent:
     default_system_prompt: str = "You are Violet, a helpful AI assistant."
     temperature_env_key: str = ""
     default_temperature: float = 0.2
+    default_reasoning_effort: str = ""
     mcp_agent_name: str = ""
     answer_after_max_rounds: bool = False      # 2026-10-30: ChatAgent answers without tools instead of failing
     retryable_errors = (APIConnectionError, APITimeoutError, InternalServerError, RateLimitError, EmptyCompletionError)
@@ -683,6 +684,11 @@ class BaseAgent:
         servers = apply_tool_settings(list(cfg.mcp_servers or []))
         return [s for s in servers if server_applies_to_agent(s, self.mcp_agent_name or None)]
 
+    def _reasoning_effort_for_run(self) -> str:
+        """Optional reasoning_effort sent for non-creative agents (strict endpoints drop it via model_params.create)."""
+        effort = str(self.default_reasoning_effort or "").strip().lower()
+        return "" if effort in ("", "off", "default") else effort
+
     def _filter_tools_for_run(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Hook: tools offered in this run (subclasses may hide some, e.g. web tools in proactive mode)."""
         return tools
@@ -757,6 +763,9 @@ class BaseAgent:
                     "messages": chat_history,
                     "temperature": cfg.reply_temperature,
                 }
+                effort = self._reasoning_effort_for_run()
+                if effort:
+                    request["reasoning_effort"] = effort
                 if all_tools:
                     request["tools"] = all_tools
                     if choice is not None:
@@ -873,6 +882,9 @@ class BaseAgent:
                 "messages": chat_history,
                 "temperature": cfg.reply_temperature,
             }
+            effort = self._reasoning_effort_for_run()
+            if effort:
+                wrap_request["reasoning_effort"] = effort
             if all_tools:
                 wrap_request["tools"] = all_tools
                 wrap_request["tool_choice"] = "none"

@@ -44,7 +44,7 @@ def test_subject_clarity_and_quiet_stage1_affection_rules():
 
     quiet = json.loads((PROJECT_ROOT / "persona" / "templates" / "quiet.json").read_text(encoding="utf-8"))
     stage0 = quiet["stages"][0]["text"]
-    assert "主动亲近" in stage0 and "耳尖发烫" in stage0 and "损友语气" in stage0
+    assert "高冷克制" in stage0 and "客套话不必说" in stage0 and "损友语气" in stage0
 
 
 def test_abilities_note_summarizes_large_readonly_servers_and_keeps_approval_tools():
