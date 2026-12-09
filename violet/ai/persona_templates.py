@@ -94,7 +94,7 @@ def preview(data: dict[str, Any]) -> dict[str, Any]:
                 for s in (data.get("story_seeds") or [])
                 if isinstance(s, dict) and s.get("title")
             ],
-            "personality": _labels(data.get("personality")), "habits": _labels(data.get("communication_habits")),
+            "personality": _labels(data.get("personality")) + _labels(data.get("personality_late")), "habits": _labels(data.get("communication_habits")),
             "interests": _labels(data.get("long_term_interests")), "values": _labels(data.get("values")),
             "flaws": _labels(data.get("flaws")),
             "examples": [_fill(str(x), data) for x in (data.get("examples") or []) if x],
@@ -102,7 +102,7 @@ def preview(data: dict[str, Any]) -> dict[str, Any]:
             # 2026-11-12: a persona that brings its own relationship and its stages (placeholders as written)
             "relation": str((data.get("relation") or {}).get("label") or ""),
             "relation_text": _fill(str((data.get("relation") or {}).get("text") or ""), data),
-            "backstory": [_fill(x, data) for x in _labels(data.get("backstory"))],
+            "backstory": [_fill(x, data) for x in (_labels(data.get("backstory")) + _labels(data.get("backstory_late")))],
             "stages": [item["label"] for item in stage_items],
             "stage_items": stage_items}
 
@@ -563,7 +563,14 @@ def relationship_text(channel: str | None = None, db=None) -> tuple[dict[str, An
                   "阶段是慢慢变的：不要突然像换了一个人，也不要抢在阶段前面。") if now else ""
     if rel["kind"] != PERSONA_KIND:
         return rel, RELATIONSHIPS[rel["kind"]][1] + call + stage_line
-    text = _fill(str(own_relation(data)["text"]), data, rel["call"]) + call + stage_line
+    rel_obj = own_relation(data) or {}
+    unlock_stage = int(data.get("origin_unlock_stage", 2) or 2)
+    raw_rel_text = (
+        str(rel_obj.get("text_early") or rel_obj["text"])
+        if (now is not None and int(now.get("index") or 0) < unlock_stage and rel_obj.get("text_early"))
+        else str(rel_obj["text"])
+    )
+    text = _fill(raw_rel_text, data, rel["call"]) + call + stage_line
     return rel, text
 
 
@@ -643,6 +650,7 @@ _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
         "8e3d7c085d1bb45b8ad502f4b109dc5220f2b5e21c65a1034d8ae248c39e60a6",
         "ba5f0028fc961778c83dd70a04ad83e523599df45d2ec1a771b0480c06059a2e",
         "ca0e8e7528d1642deb9b636661a7b5557c5f760f80d7060a3ed50ac973493193",
+        "f111168246d94e869245007929f2bef747fb9d9047808a092315505fad72f049",
         "fd884bd52635ddbafa6233a5c0716f62201fa2ce1cd25828acbb798c5c508a2e",
     }),
     "dafeiyu": frozenset({
@@ -670,12 +678,14 @@ _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
         "6e1f9793a12148803c6ab1df143060d2820cbf393c43907ab35c4346364baaea",
         "77f8c1c704ddeaf230efb973bfabc98efd2c721852e5a48bf7054516e8a5c581",
         "a863d27c0ed353f73e66973eeef369b64bb4fee2fcc398483d4cedd5aec3b6a9",
+        "d75550b4dc03cc2c06dd13b1d7ad9b78b6b933292e435429d50451ae6c169d4e",
         "f1de0a89b37f8d59c53f6ec3f38773871552a6ccd7a2f9506e1ef474b3fa6333",
         "f4a5fdda0955f1ec4add78685d4c27b5f34d972977754ab571469b2706000f25",
     }),
     "quiet": frozenset({
         "2a247a364129532cbb59e5e0549751681c1145a9b546cd0f9d3a1a8cecf5c047",
         "39f8a07c26b052679a1a77635a296a5ad30002830d7ab5f70301797bc948ac4e",
+        "6695a091c0952338625c5d601257402fb1ad17ec66b7a97966bee3b24d20179b",
         "6d1643ada38f419c3af26a6d124771e7f7e377e52addce0022695332ee59e333",
         "934ec69ffd4816f28f6d91ca1d0488b8db473fec0400645ee225981f60c2d94d",
         "aa7acfbd3b5571d284e2318e9561458eb7ec117a1e73dc4e9772a87c52013bb4",
@@ -688,6 +698,7 @@ _LEGACY_SHIPPED_FILE_SHA256: dict[str, frozenset[str]] = {
     }),
     "stepsister": frozenset({
         "058a7a3ed038f188124d9ad2b2303122682611682c811bdc7d6a3bc40108da8d",
+        "2a102999a885edad8295e1012094655b08935d62440067938249ad6be4a9990a",
         "458b0b49d9f0bbc6b2ff5ce6877d0c2c736c4e0feabf96c416bb105c79e66092",
         "58387004c0140fda499aeaf1d67d7bc4c5d6ffec5e94fba27fe5d7fbd1c72e97",
         "58a3eb67c9fb5254c6631b48fca4d3d47e8c675833bdcdf7e15d8bca4cb9f4c8",
@@ -736,6 +747,11 @@ _LEGACY_VIOLET_LIVING_SHA256: frozenset[str] = frozenset({
 })
 _BACKFILL_FIELDS = (
     "origin",
+    "origin_early",
+    "origin_unlock_stage",
+    "personality_late",
+    "backstory_late",
+    "default_phone_sensing",
     "story_seeds",
     "story_ceiling",
     "life_interests",

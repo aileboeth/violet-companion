@@ -134,7 +134,7 @@ def test_concurrent_start_new_arc_tick_and_life_scheduler_never_duplicate(violet
 
     rows = violetdb.fetch_all("SELECT id, arc_key, status FROM story_arcs")
     assert len(rows) == 1
-    assert rows[0]["arc_key"] == "seed:quiet_old_manor_call"
+    assert rows[0]["arc_key"] == "seed:quiet_library_note"
 
     # Direct StoryStore.create_arc() transactional double-check refuses duplicate active insert
     store = StoryStore(violetdb)

@@ -24,7 +24,7 @@ MODES = ("off", "light", "drama")
 PACES = ("slow", "normal", "fast")
 
 # Headers >= 7 chars so outbound.internal_headers() automatically prevents leaking them to replies.
-STORY_SEEDED_HEADER = "【你心里藏着的事（别直接说破）】"
+STORY_SEEDED_HEADER = "【最近留心的一件小事（故事线起步）】"
 STORY_ACTIVE_HEADER = "【最近正在经历的事（故事线）】"
 STORY_MEMORIES_HEADER = "【你们一起渡过的事（聊到再提）】"
 TURN_DECISION_HEADER = "【本轮导演决断（只供执行，绝不照念）】"
@@ -828,22 +828,23 @@ def format_active_arc_block(arc: dict[str, Any], *, ripe_seeded: bool = False) -
         elif arc.get("premise"):
             lines.append(f"- 伏笔：{arc['premise'][:80]}")
         if cur_act and cur_act.get("reveal_boundary"):
-            lines.append(f"- 暴露边界：{cur_act['reveal_boundary'][:80]}")
+            lines.append(f"- 展开节奏：{cur_act['reveal_boundary'][:80]}")
         if arc.get("revealed_beats"):
             lines.append(f"- 已露出的细节：{'；'.join(arc['revealed_beats'][-2:])}")
         if brief:
             lines.append(f"- 下步参考：{brief[:80]}")
         if ripe_seeded:
             footer = (
-                "规则：这件事已压在心底一阵子；遇到聊近况、休息、手机或语气放缓时，请自然露出一丝可察觉的小异常，"
-                "点到即止、别一次性倒出全貌，把追问权留给对方；别每句都用“……”开头；"
-                "未实际调用发图工具成功前，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
+                "规则：这件事已留心了一阵子；聊到近况或气氛自然时，若准备提就直接给出一个清晰具体的表层切入事实，"
+                "没准备提就彻底不提；绝不故意欲言又止、装走神钓追问或反复回“没什么”。"
+                "一旦提起且对方追问，当轮必须给出具体表层事实增量（深层原因可留待后续展开），禁止 0 信息空转或冷漠甩“不想聊”；"
+                "别每句都用“……”开头；未实际调用发图工具成功前，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
             )
         else:
             footer = (
-                "规则：这只是埋在心底的轻伏笔，日常照常聊天，不要主动一次性全倒出来，别每句都用“……”开头；"
-                "只在顺口时偶露一丝心不在焉，对方敏锐追问时才慢慢松一点口；"
-                "未实际调用发图工具成功前，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
+                "规则：这是刚冒头的小线索，日常照常聊天、不强行抢戏；没准备提就彻底不提，绝不故意露异样吊胃口。"
+                "一旦顺口提到或对方追问，当轮必须给出具体可接话的表层事实（深层原因可留待后续自然展开），禁止反复回“没什么/以后再说”空转；"
+                "别每句都用“……”开头；未实际调用发图工具成功前，严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可。"
             )
         return STORY_SEEDED_HEADER, lines, footer
 
@@ -871,7 +872,8 @@ def format_active_arc_block(arc: dict[str, Any], *, ripe_seeded: bool = False) -
         else "对方选择会真实改变走向，顺着互动自然推进与收束。"
     )
     footer = (
-        "规则：别强行抢戏，对方聊别的就先陪对方；聊到或对方关心时自然展开并可补充合理细节，"
+        "规则：别强行抢戏，对方聊别的就先陪对方；聊到或对方关心追问时必须给出具体事实进展或真实想法，绝不打太极空转；"
+        "你自有主见与底线，只是愿意交底和听对方看法，绝不把人生决定甩给对方；"
         "别推翻已坐实进展也别提前跳幕剧透，已做过的决定或表态不要反复原地重演，"
         "未实际调用发图工具成功前严禁声称已发出或发送照片/图片/截图/文件，用文字口头描述细节即可；"
         "保持微信聊天节奏（每次1-3条短消息，别每句重复称呼对方，别每句都用“……”开头），"

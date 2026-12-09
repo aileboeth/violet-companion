@@ -114,8 +114,8 @@ def _extract_seed_cast(title: str, premise: str) -> list[str]:
 def _fallback_next_turn_brief(title: str, open_hook: str) -> str:
     hint = (open_hook or title or "").strip()[:48]
     if hint:
-        return f"先照常聊日常，只偶露一丝心不在焉（{hint}），等对方关心再松口"[:120]
-    return "先照常聊日常，只偶露一丝心不在焉，等对方关心再慢慢松口"
+        return f"先照常聊日常；若顺口提起（{hint}），直接给出具体表层事实，被追问时给实质增量、绝不卖关子"[:120]
+    return "先照常聊日常；没准备提就彻底不提，一旦提起或被追问就给出具体表层事实，绝不卖关子空转"
 
 
 def _fallback_outline_from_seed(
@@ -139,26 +139,26 @@ def _fallback_outline_from_seed(
                 {
                     "act": 1,
                     "stage": "seeded",
-                    "title": "暗线初现",
+                    "title": "自然起势",
                     "summary": (open_hook or premise or title)[:120],
-                    "reveal_boundary": "不主动挑明全貌，只在日常间隙露出一丝心不在焉，对方追问时再松一点口",
-                    "trigger": "对方敏锐关心或追问异常",
+                    "reveal_boundary": "没准备提就彻底不提；一旦提起或对方追问，当轮必给具体表层事实增量，深层缘由可留后续展开，绝不回“没什么”空转",
+                    "trigger": "对方接话、关心或追问具体情况",
                 },
                 {
                     "act": 2,
                     "stage": "active",
                     "title": "风波展开",
-                    "summary": (premise or f"围绕「{title}」的真实困扰慢慢浮出水面")[:120],
-                    "reveal_boundary": "坦白眼前遇到的真实压力与顾虑，留出对方参与和表态的空间",
-                    "trigger": "对方表态陪伴、出主意或持续跟进",
+                    "summary": (premise or f"围绕「{title}」的具体情况慢慢展开")[:120],
+                    "reveal_boundary": "坦白眼前遇到的真实压力与自己的初步打算，留出自然交流的空间",
+                    "trigger": "对方表态陪伴、交流看法或持续跟进",
                 },
                 {
                     "act": 3,
                     "stage": "climax",
-                    "title": "关键抉择",
-                    "summary": f"「{title}」走到必须正面面对与表态的节点，渴望得到对方的撑腰或答案",
-                    "reveal_boundary": "说出最深的害怕与在意，把决定权留给两人的真实互动",
-                    "trigger": "两人正面回应或走向关键选择",
+                    "title": "正面应对",
+                    "summary": f"「{title}」走到需要正面回应的节点，她心里已有自己的底线与主见，愿意向对方交底并听听对方的看法",
+                    "reveal_boundary": "坦诚说出自己的真实想法与顾虑，欢迎对方给建议或陪伴，绝不道德绑架或把人生决定甩给对方",
+                    "trigger": "两人坦诚交流后她按自己的主见正面应对",
                 },
                 {
                     "act": 4,
@@ -287,16 +287,20 @@ class StoryDirector:
                 out.append(f"{who}：{content}")
         return out
 
-    def _current_stage_index(self) -> int:
+    def _current_stage_info(self) -> tuple[int, bool, int]:
+        """Return (stage_index, is_auto, chat_days); unstaged personas return (99, False, 99)."""
         try:
             from ai.channels.context import current
             from ai import persona_templates as pt
             st = pt.stage(current().channel, self.db)
             if st is None:
-                return 99  # unstaged persona: no stage gate
-            return int(st.get("index") or 0)
+                return 99, False, 99
+            return int(st.get("index") or 0), bool(st.get("auto", True)), int(st.get("days") or 0)
         except Exception:                                   # noqa: BLE001
-            return 0
+            return 0, True, 0
+
+    def _current_stage_index(self) -> int:
+        return self._current_stage_info()[0]
 
     def _stage_allows_advance(self, arc: dict[str, Any], *, force: bool = False) -> bool:
         if force:
@@ -305,12 +309,7 @@ class StoryDirector:
         if cfg.get("bypass_stage_gate"):
             return True
         need = int(arc.get("stage_min") or 0)
-        if story_pace() == "normal":
-            need = max(0, need - 1)
         cur = self._current_stage_index()
-        # Climax requires at least stage_min; promoting seeded -> active allows stage_min - 1 if > 0
-        if arc.get("status") == "seeded":
-            return cur >= max(0, need - 1)
         return cur >= need
 
     def _cooldown_ready(self, now_dt: datetime) -> bool:
@@ -327,12 +326,13 @@ class StoryDirector:
         d = self.core.data
         ident = d.get("identity") or {}
         rel = d.get("relation") or {}
+        cur_stage = self._current_stage_index()
         return {
             "name": ident.get("name") or "Violet",
             "self_description": ident.get("self_description") or "",
-            "origin": self.core.origin,
+            "origin": self.core.origin_for_stage(cur_stage),
             "relation": rel.get("label") or "",
-            "personality": (d.get("personality") or [])[:3],
+            "personality": self.core.personality_for_stage(cur_stage)[:3],
             "living_constraints": (d.get("living_constraints") or [])[:3],
         }
 
@@ -386,15 +386,16 @@ class StoryDirector:
             "1. 严格对照 payload 中的 current_date（当前本地日期与星期几），严禁编造未来日期或未来星期几的已发生伏笔/钩子（例如今天是周五时，绝不可在 open_hook 或第1幕里写“周六傍晚……”或“明天已经……”；开场伏笔必须落在当前时间及之前）。\n"
             "2. past_shared_memories 中的内容均为已彻底完结的旧篇章，新故事线严禁把已解决的旧矛盾、旧危机或旧反派再次拉回来当新阻碍。\n"
             "3. premise_cast 仅用于本条故事线专属的新配角或关键剧情道具，严禁重复人设 self_description 里的常驻随身饰品或外貌习惯（如腕戴旧发绳、常抱的笔记本等），也严禁在 open_hook / next_turn_brief 里安排“攥着发绳/按灭屏幕/低头看手机/指尖发凉”等小说式动作舞台指令。\n"
-            f"分幕结构要求：第1幕 stage='seeded'（轻伏笔不剧透）→ 中间 1-2 幕 stage='active'（露馅与波折升级，留给用户参与空间）→ 倒数第2幕 stage='climax'（关键抉择高潮）→ {act4_desc}。\n"
+            "4. 反谜语人与角色主见红线：严禁把第1幕写成故意叹气、装走神、反复说“没什么/以后再说”钓追问的谜语人桥段；一旦提起或被追问必须给具体可接话的表层事实增量（留深层原因后续展开）。角色在高潮幕自有主见与底线，只是愿意向对方交底并听听想法，绝不把人生决定甩给对方。\n"
+            f"分幕结构要求：第1幕 stage='seeded'（自然切入具体表层小事，不卖关子空转）→ 中间 1-2 幕 stage='active'（情况展开与波折升级，留给用户自然交流空间）→ 倒数第2幕 stage='climax'（角色自有主见的正面应对高潮）→ {act4_desc}。\n"
             "只输出一个 JSON 对象：\n"
             '{"title": "简短标题(<=20字)", "premise": "后台暗线设定(<=180字)", '
-            '"open_hook": "第1幕开场轻伏笔(<=90字，初期不直接剧透，严格落在当前时间及之前)", '
+            '"open_hook": "第1幕清晰具体的表层切入事实(<=90字，严禁欲言又止卖关子，严格落在当前时间及之前)", '
             f'"he_direction": "{he_field_desc}", '
-            '"next_turn_brief": "给第1幕开场聊天的简短导演提醒(<=65字)", '
+            '"next_turn_brief": "给第1幕开场聊天的简短导演提醒(<=65字，禁卖关子)", '
             '"premise_cast": ["本条故事线专属配角或关键道具1(<=35字，不重复人设常驻饰品)", "专属配角或道具2"], '
             '"acts": [{"act": 1, "stage": "seeded", "title": "幕标题(<=16字)", "summary": "本幕核心进展(<=90字)", '
-            '"reveal_boundary": "本幕最多说到哪一步/禁剧透红线(<=60字)", "trigger": "触发进入下一幕的条件(<=50字)"}]}'
+            '"reveal_boundary": "本幕可坦白的具体表层事实与暂留后文的深层缘由(<=60字，禁要求回没什么空转)", "trigger": "触发进入下一幕的条件(<=50字)"}]}'
         )
         payload: dict[str, Any] = {
             "current_date": _format_current_date(now_dt),
@@ -491,9 +492,9 @@ class StoryDirector:
                 )
         else:
             climax_goal = (
-                "推进至『关键转折/高潮』章节：矛盾或心结走到需要抉择或坦诚面对的临界点，留出让对方撑腰、出主意或接住她的空间（导向 Happy Ending）"
+                "推进至『正面应对/高潮』章节：角色心里已有自己的主见与底线，走到正面应对的临界点，愿意向对方交底并听听对方的看法、收获陪伴与支持（绝不把人生决定甩给对方，导向 Happy Ending）"
                 if ending == "he"
-                else "推进至『关键转折/高潮』章节：矛盾或心结走到需要抉择或正面碰撞的临界点，把选择权与走向交由两人的真实互动决定"
+                else "推进至『正面应对/高潮』章节：角色心里已有自己的主见与底线，走到正面应对的临界点，愿意向对方交底并听听对方的想法（绝不道德绑架或把人生决定甩给对方，顺着两人真实互动自然走向）"
             )
             stage_goal = (
                 "推进至『展开中』对应章节：抛出具体、合情合理的进展或小冲突，回收前文伏笔并让对方有切入点参与"
@@ -636,16 +637,22 @@ class StoryDirector:
                 if str(s.get("key") or "") not in used
                 and (mode == "drama" or str(s.get("tone") or "drama") == "light")
             ]
-            cur_stage = self._current_stage_index()
+            cur_stage, is_auto_stage, chat_days = self._current_stage_info()
             if force:
                 seeds = list(unused_seeds)
             else:
+                bypass_days = bool(cfg.get("bypass_stage_gate")) or not is_auto_stage
                 seeds = [
                     s for s in unused_seeds
-                    if cur_stage >= max(0, int(s.get("stage_min") or 0) - 1)
-                    and not (cur_stage == 0 and int(s.get("stage_min") or 0) >= 2)
+                    if cur_stage >= int(s.get("stage_min") or 0)
+                    and (bypass_days or chat_days >= int(s.get("min_chat_days") or 0))
                 ]
-                seeds.sort(key=lambda s: 0 if int(s.get("stage_min") or 0) <= cur_stage else 1)
+                seeds.sort(
+                    key=lambda s: (
+                        int(s.get("stage_min") or 0),
+                        0 if str(s.get("tone") or "drama") == "light" else 1,
+                    )
+                )
                 if not prefer_free and unused_seeds and not seeds:
                     return {"outcome": "stage_gated", "cur_stage": cur_stage}
             chosen_seed = None if (prefer_free or not seeds) else seeds[0]
@@ -660,7 +667,8 @@ class StoryDirector:
                 arc_key = f"seed:{chosen_seed['key']}" if chosen_seed else f"free:{ts[:19]}"
                 source = "seed" if chosen_seed else "free"
                 tone = str((chosen_seed or {}).get("tone") or mode)
-                stage_min = int((chosen_seed or {}).get("stage_min") or (1 if mode == "light" else 1))
+                _raw_smin = (chosen_seed or {}).get("stage_min")
+                stage_min = int(_raw_smin) if _raw_smin is not None else 1
                 arc, inserted = self.store._create_arc_ex(
                     arc_key=arc_key,
                     source=source,
@@ -685,12 +693,13 @@ class StoryDirector:
                 seed_premise = str(chosen_seed.get("premise") or "")
                 seed_hook = str(chosen_seed.get("initial_hook") or "")
                 seed_he = str(chosen_seed.get("he_direction") or default_dir)
+                _raw_smin = chosen_seed.get("stage_min")
                 arc, inserted = self.store._create_arc_ex(
                     arc_key=f"seed:{chosen_seed['key']}",
                     source="seed",
                     title=seed_title,
                     tone=str(chosen_seed.get("tone") or mode),
-                    stage_min=int(chosen_seed.get("stage_min") or 1),
+                    stage_min=int(_raw_smin) if _raw_smin is not None else 1,
                     premise=seed_premise,
                     he_direction=seed_he,
                     open_hook=seed_hook,
@@ -777,7 +786,7 @@ class StoryDirector:
                     else (
                         arc["premise"][:90]
                         if target == "active"
-                        else (arc.get("he_direction") or "这件事到了必须做出选择的时刻，心里很希望听听你的想法")[:90]
+                        else (arc.get("he_direction") or "她心里其实已有打算，愿意把这件事跟你说清楚、听听你的看法")[:90]
                     )
                 )
             updated = self.store.append_update(

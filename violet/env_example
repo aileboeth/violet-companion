@@ -153,7 +153,10 @@ VIOLET_TOPIC_GUARD_MIN_RATIO=0.25
 VIOLET_HOLIDAY_GREETING=0
 # 2026-11-03 手机近况（ai/phone_state.py）：主动联系前读手机 MCP（亮屏、在用的 App、电量、今天各 App 用时……），
 # 两分钟内只读一次；_CHAT=1 时平常回复也带上；_TIMEOUT 是整次读取最多等几秒。
+# VIOLET_PHONE_SENSING_MODE（2026-12-08）：手机感知参与度：
+#   auto（默认：动漫校园模板静默勿扰，其余低频轻提及）| silent_dnd（仅判睡眠/勿扰时机，不写入提示词）| light（低频轻提及）| full（主动+聊天都参考）
 VIOLET_PHONE_CONTEXT=1
+VIOLET_PHONE_SENSING_MODE=auto
 VIOLET_PHONE_CONTEXT_CHAT=0
 VIOLET_PHONE_CONTEXT_TIMEOUT=12
 # 2026-11-09：平常回复里只在闹钟快到时（几个小时内）写闹钟；主动联系照旧看 24 小时内的。

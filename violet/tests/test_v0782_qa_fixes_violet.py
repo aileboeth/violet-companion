@@ -91,9 +91,9 @@ def test_proactive_story_beat_gates_unengaged_active_and_stage0_seeded(violetdb,
     sched = ProactiveScheduler(chat_agent=None, send_messages=lambda *_a: None)
 
     # (a) Stage-0 (warmth_level == 0) seeded arc:
-    #     - stage_min >= 2 MUST be skipped even when > 6h old
-    #     - fresh (< 6h) stage_min <= 1 MUST be skipped
-    #     - ripe (>= 6h, unrevealed, stage_min <= 1) IS allowed for 1 spoiler-safe cue (v0.7.83 deadlock break)
+    #     - stage_min >= 1 MUST be strictly blocked at Stage 0 (no premature drama sneaking into Day 1)
+    #     - fresh (< 6h) stage_min == 0 MUST be skipped
+    #     - ripe (>= 6h, unrevealed, stage_min == 0) IS allowed for a clear surface-fact cue
     arc_high = store.create_arc(
         arc_key="seed:quiet_hidden_notebook",
         source="seed",
@@ -115,29 +115,44 @@ def test_proactive_story_beat_gates_unengaged_active_and_stage0_seeded(violetdb,
 
     fresh_ts = (now - timedelta(hours=2)).isoformat()
     arc_fresh = store.create_arc(
-        arc_key="seed:quiet_old_manor_fresh",
+        arc_key="seed:quiet_library_note_fresh",
         source="seed",
-        title="老宅打来的陌生号码",
-        tone="drama",
-        stage_min=1,
-        premise="家里来电施压",
-        he_direction="一起拒绝",
-        open_hook="刚挂完老宅打来的电话，手指发凉",
+        title="旧书里夹着的勘误便签",
+        tone="light",
+        stage_min=0,
+        premise="借回冷门参考书夹着勘误便签",
+        he_direction="聊开课业与偏门书影",
+        open_hook="图书馆借到一本冷门参考书，里面夹了页勘误便签",
         status="seeded",
         now=fresh_ts,
     )
     assert sched._shareable_story_beat(now) is None
     store.abandon_arc(arc_fresh["id"], reason="cleanup")
 
-    arc = store.create_arc(
+    arc_stage1_blocked = store.create_arc(
         arc_key="seed:quiet_old_manor_call",
         source="seed",
         title="老宅打来的陌生号码",
         tone="drama",
         stage_min=1,
         premise="家里来电施压",
-        he_direction="一起拒绝",
-        open_hook="刚挂完老宅打来的电话，手指发凉",
+        he_direction="按自己主见拒绝",
+        open_hook="收到本家助理催寒假回去的消息",
+        status="seeded",
+        now=old_ts,
+    )
+    assert sched._shareable_story_beat(now) is None
+    store.abandon_arc(arc_stage1_blocked["id"], reason="cleanup")
+
+    arc = store.create_arc(
+        arc_key="seed:quiet_library_note",
+        source="seed",
+        title="旧书里夹着的勘误便签",
+        tone="light",
+        stage_min=0,
+        premise="借回冷门参考书夹着勘误便签",
+        he_direction="聊开课业与偏门书影",
+        open_hook="图书馆借到一本冷门参考书，里面夹了页勘误便签",
         status="seeded",
         now=old_ts,
     )

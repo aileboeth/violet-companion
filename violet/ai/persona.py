@@ -124,6 +124,44 @@ class PersonaCore:
         return str(self.data.get("origin") or "").strip()
 
     @property
+    def origin_unlock_stage(self) -> int:
+        try:
+            return max(0, int(self.data.get("origin_unlock_stage", 2)))
+        except (TypeError, ValueError):
+            return 2
+
+    def origin_for_stage(self, stage_index: int | None = None) -> str:
+        """Return early-safe baseline before `origin_unlock_stage`, unlocking deep `origin` at Stage 2+."""
+        early = str(self.data.get("origin_early") or "").strip()
+        if stage_index is not None and early and int(stage_index) < self.origin_unlock_stage:
+            return early
+        return self.origin
+
+    def personality_for_stage(self, stage_index: int | None = None) -> list[str]:
+        items = list(self.data.get("personality") or [])
+        late = list(self.data.get("personality_late") or [])
+        if late and (stage_index is None or int(stage_index) >= self.origin_unlock_stage):
+            items.extend(late)
+        return items
+
+    def backstory_for_stage(self, stage_index: int | None = None) -> list[str]:
+        items = list(self.data.get("backstory") or [])
+        late = list(self.data.get("backstory_late") or [])
+        if late and (stage_index is None or int(stage_index) >= self.origin_unlock_stage):
+            items.extend(late)
+        return items
+
+    @property
+    def default_phone_sensing(self) -> str:
+        """Default phone sensing participation when VIOLET_PHONE_SENSING_MODE='auto'."""
+        raw = str(self.data.get("default_phone_sensing") or "").strip().lower()
+        if raw in ("silent_dnd", "light", "full"):
+            return raw
+        if self.has_school and self.has_backstory:
+            return "silent_dnd"
+        return "light"
+
+    @property
     def story_seeds(self) -> list[dict[str, Any]]:
         raw = self.data.get("story_seeds")
         return [s for s in raw if isinstance(s, dict) and s.get("title")] if isinstance(raw, list) else []
@@ -133,7 +171,7 @@ class PersonaCore:
         val = str(self.data.get("story_ceiling") or "").strip().lower()
         return val if val in ("off", "light", "drama") else ""
 
-    def render(self, include_backstory: bool = True) -> str:
+    def render(self, include_backstory: bool = True, stage_index: int | None = None) -> str:
         d = self.data
         ident = d.get("identity", {})
         if self.is_ai:
@@ -155,9 +193,21 @@ class PersonaCore:
         lines = [f"【{name} 的稳定人设（v{self.version}）：这就是你自己】"]
         if ident.get("self_description"):
             lines.append(f"- 日常：{ident['self_description']}")
-        if d.get("origin"):
-            lines.append(f"- 身世底色（不要初见就主动倒苦水，随聊天时机自然流露）：{d['origin']}")
-        for title, key in (("性格", "personality"), ("说话习惯", "communication_habits"), ("看重", "values"),
+        origin_text = self.origin_for_stage(stage_index)
+        if origin_text:
+            using_early = (
+                stage_index is not None
+                and bool(str(d.get("origin_early") or "").strip())
+                and int(stage_index) < self.origin_unlock_stage
+            )
+            if using_early:
+                lines.append(f"- 生活底色：{origin_text}")
+            else:
+                lines.append(f"- 身世底色（随聊天时机自然流露，不刻意卖关子也不强行倒苦水）：{origin_text}")
+        personality = self.personality_for_stage(stage_index)
+        if personality:
+            lines.append("- 性格：" + "；".join(personality))
+        for title, key in (("说话习惯", "communication_habits"), ("看重", "values"),
                            ("小缺点", "flaws"), ("生活边界", "living_constraints")):
             items = d.get(key) or []
             if items:
@@ -166,7 +216,7 @@ class PersonaCore:
         if interests:
             lines.append(f"- 兴趣：{interests}")
         if include_backstory and self.has_backstory:
-            backstory = d.get("backstory") or []
+            backstory = self.backstory_for_stage(stage_index)
             if backstory:
                 lines.append("- 你和对方的过去（聊到再提）：" + "；".join(backstory))
         for title, key in (("口吻示例（勿照抄）", "examples"),

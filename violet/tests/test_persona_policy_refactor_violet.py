@@ -242,7 +242,7 @@ def test_dafeiyu_verbatim_and_quiet_yandere_without_preachy_redlines(violetdb, i
         assert preachy not in avoid_text, preachy
     fb_text = "".join((q.get("forbidden_backstory") or {}).get("patterns") or [])
     assert "伤害自己" not in fb_text and "割腕" not in fb_text
-    assert "高冷女神" in q["relation"]["text"] and "独占欲" in "".join(q["personality"])
+    assert "高冷女神" in q["relation"]["text"] and "独占欲" in "".join(q["personality"] + q.get("personality_late", []))
 
     # Standard/mild story boundary handles self-harm including conditional "你不要我了的话我真的会伤害自己"
     for mode in ("standard", "mild"):

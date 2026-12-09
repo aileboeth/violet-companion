@@ -189,30 +189,30 @@ def test_seeded_story_beat_unblocked_at_warmth_0_when_ripe_and_stage_allowed(
     store = StoryStore(violetdb)
     now = datetime(2026, 11, 28, 16, 0, tzinfo=TZ)
 
-    # (a) stage_min=1, age=3h (< 6h) -> still blocked at warmth=0
+    # (a) stage_min=0, age=3h (< 6h) -> still blocked at warmth=0
     arc1 = store.create_arc(
-        arc_key="seed:quiet_old_manor_call",
+        arc_key="seed:quiet_library_note",
         source="seed",
-        title="老宅打来的陌生号码",
-        tone="drama",
-        stage_min=1,
-        premise="家里来电施压",
-        he_direction="一起拒绝",
-        open_hook="手机响起一通陌生号码，她看了一眼就按掉了",
+        title="旧书里夹着的勘误便签",
+        tone="light",
+        stage_min=0,
+        premise="借回冷门参考书夹着勘误便签",
+        he_direction="聊开课业与偏门书影",
+        open_hook="在图书馆最里排借到一本冷门专业参考书，里头夹着一页勘误便签",
         status="seeded",
         now=(now - timedelta(hours=3)).isoformat(),
     )
     assert sched._shareable_story_beat(now, warmth_level=0) is None
 
-    # (b) age=7h (>= 6h), revealed_beats=[] -> ALLOWED at warmth=0!
+    # (b) age=7h (>= 6h), revealed_beats=[], stage_min=0 -> ALLOWED at warmth=0 with anti-riddler direct fact cue!
     violetdb.execute("UPDATE story_arcs SET created_at = ? WHERE id = ?", ((now - timedelta(hours=7)).isoformat(), arc1["id"]))
     beat = sched._shareable_story_beat(now, warmth_level=0)
     assert beat is not None and beat["status"] == "seeded" and beat["id"] == arc1["id"]
 
-    # Subtle spoiler-safe seeded proactive cue marks shared cleanly when sent without spoiling plot
     ctx = sched._build_event_context(now)
-    assert "不要讲前因后果" in ctx["proactive_note"]
-    sched._after_proactive_sent(ctx, [{"content": "刚才看手机有点走神……没事"}], event_id=201)
+    assert "不要讲前因后果" not in ctx["proactive_note"]
+    assert "清晰具体、可接话的表层事实" in ctx["proactive_note"]
+    sched._after_proactive_sent(ctx, [{"content": "在图书馆借到本冷门参考书，里头夹了页挺有意思的勘误便签"}], event_id=201)
     assert store.active_arc()["proactive_shared_step"] is not None
 
     # (c) revealed_beats non-empty -> blocked at warmth=0
@@ -222,17 +222,17 @@ def test_seeded_story_beat_unblocked_at_warmth_0_when_ripe_and_stage_allowed(
     )
     assert sched._shareable_story_beat(now, warmth_level=0) is None
 
-    # (d) stage_min=2 -> ALWAYS blocked at warmth=0 (even under normal/fast pace)
+    # (d) stage_min >= 1 -> STRICTLY blocked at warmth=0 (no premature drama sneaking into Stage 0)
     violetdb.execute("UPDATE story_arcs SET status = 'resolved' WHERE id = ?", (arc1["id"],))
     store.create_arc(
-        arc_key="seed:quiet_hidden_notebook",
+        arc_key="seed:quiet_old_manor_call",
         source="seed",
-        title="笔记本里夹着的旧票根",
+        title="老宅打来的陌生号码",
         tone="drama",
-        stage_min=2,
-        premise="旧票根",
-        he_direction="坦诚相待",
-        open_hook="旧票根从笔记本里滑了出来",
+        stage_min=1,
+        premise="家里来电施压",
+        he_direction="按自己主见回绝",
+        open_hook="收到本家助理发来的消息",
         status="seeded",
         now=(now - timedelta(hours=10)).isoformat(),
     )

@@ -397,7 +397,7 @@ def test_story_director_model_priority_timeout_fallback_outline_and_tick_upgrade
     arc = started["arc"]
     assert arc["outline"].get("is_fallback") is True
     assert arc["outline"]["premise_cast"]
-    assert any("老宅" in c or "陌生号码" in c for c in arc["outline"]["premise_cast"])
+    assert any("便签" in c or "旧书" in c for c in arc["outline"]["premise_cast"])
     assert not any("发绳" in c for c in arc["outline"]["premise_cast"])
     assert arc["next_turn_brief"]
 
@@ -479,11 +479,11 @@ def test_story_director_stage_gating_date_recycling_and_progression(violetdb, tm
     violetdb.add_user_message("text", "你好呀", created_at="2026-11-20T18:00:00+08:00")
     violetdb.add_user_message("text", "今天课好多", created_at="2026-11-20T18:05:00+08:00")
 
-    # 1. Stage 0 (even in fast mode): Seed #1 (stage_min=1) allowed; after Seed #1 finishes,
-    #    Seed #2 (stage_min=2) MUST NOT auto-seed unless force=True!
+    # 1. Stage 0 (strict stage_min gate): ONLY stage_min=0 light seed starts; after it finishes,
+    #    stage_min >= 1 drama seeds MUST NOT sneak into Stage 0 unless force=True!
     s1 = director.start_new_arc(force=False, now_iso="2026-11-20T18:10:00+08:00")
-    assert s1["outcome"] == "started" and s1["arc"]["arc_key"] == "seed:quiet_old_manor_call"
-    store.resolve_arc(s1["arc"]["id"], "一起正面拒绝了老宅联姻安排", now="2026-11-20T18:12:00+08:00")
+    assert s1["outcome"] == "started" and s1["arc"]["arc_key"] == "seed:quiet_library_note"
+    store.resolve_arc(s1["arc"]["id"], "两人顺着旧书便签聊得很合拍", now="2026-11-20T18:12:00+08:00")
     violetdb.add_user_message("text", "晚上吃什么", created_at="2026-11-20T18:14:00+08:00")
     violetdb.add_user_message("text", "喝点热的吧", created_at="2026-11-20T18:16:00+08:00")
 
@@ -491,23 +491,32 @@ def test_story_director_stage_gating_date_recycling_and_progression(violetdb, tm
     assert blocked["outcome"] == "stage_gated" and blocked["cur_stage"] == 0
     assert store.active_arc() is None
 
-    # Stage 0 prefers stage_min=0 seed ahead of stage_min=1 seed when both exist
+    # Stage 0 strictly picks stage_min=0 seed and skips stage_min=1 seed
     custom_core = director.core
     orig_seeds = list(custom_core.story_seeds)
     custom_core.data["story_seeds"] = [
         {"key": "s_one", "title": "阶段一", "tone": "drama", "stage_min": 1, "premise": "p1", "initial_hook": "h1", "he_direction": "he1"},
-        {"key": "s_zero", "title": "阶段零", "tone": "drama", "stage_min": 0, "premise": "p0", "initial_hook": "h0", "he_direction": "he0"},
+        {"key": "s_zero", "title": "阶段零", "tone": "light", "stage_min": 0, "premise": "p0", "initial_hook": "h0", "he_direction": "he0"},
     ]
     pref_res = StoryDirector(violetdb, core=custom_core).start_new_arc(force=False, now_iso="2026-11-20T18:20:00+08:00")
     assert pref_res["outcome"] == "started" and pref_res["arc"]["arc_key"] == "seed:s_zero"
     store.abandon_arc(pref_res["arc"]["id"], reason="cleanup", now="2026-11-20T18:21:00+08:00")
     custom_core.data["story_seeds"] = orig_seeds
 
-    # Advancing to Stage 1 unlocks Seed #2 (stage_min=2, since 1 >= max(0, 2 - 1))
-    # AND verify current_date, no-recycling markers, and premise_cast prompt rules!
+    # Advancing to Stage 1 unlocks stage_min=1 drama seed (quiet_old_manor_call); Stage 2 unlocks stage_min=2 (quiet_hidden_notebook)
     pt.set_stage(None, 1)
+    violetdb.add_user_message("text", "下午自习室怎么样", created_at="2026-11-20T18:21:10+08:00")
+    violetdb.add_user_message("text", "晚上去食堂吗", created_at="2026-11-20T18:21:20+08:00")
+    s_mid = StoryDirector(violetdb).start_new_arc(force=False, now_iso="2026-11-20T18:21:30+08:00")
+    assert s_mid["outcome"] == "started" and s_mid["arc"]["arc_key"] == "seed:quiet_old_manor_call"
+    store.resolve_arc(s_mid["arc"]["id"], "一起正面拒绝了老宅联姻安排", now="2026-11-20T18:21:45+08:00")
+    # Stage 1 still strictly gates stage_min=2 (quiet_hidden_notebook)
     violetdb.add_user_message("text", "今天图书馆人不多", created_at="2026-11-20T18:22:00+08:00")
     violetdb.add_user_message("text", "待会儿回去休息", created_at="2026-11-20T18:24:00+08:00")
+    assert StoryDirector(violetdb).start_new_arc(force=False, now_iso="2026-11-20T18:24:30+08:00")["outcome"] == "stage_gated"
+
+    # Advancing to Stage 2 unlocks Seed #3 (stage_min=2) AND verify current_date, no-recycling markers, and premise_cast prompt rules!
+    pt.set_stage(None, 2)
     monkeypatch.setenv("MEMORY_LLM_MODEL", "mock-mem")
     arc2_draft = {
         "title": "笔记本里夹着的旧票根",
@@ -601,21 +610,21 @@ def test_story_store_ripe_seeded_deadlock_break_and_softened_ellipsis(violetdb, 
         now=t0.isoformat(),
     )
 
-    # Fresh seeded (< 4h, < 6 turns): normal footer, softened ellipsis rule
+    # Fresh seeded (< 4h, < 6 turns): normal footer, softened ellipsis rule, anti-riddler rule
     blocks_fresh = store.context_blocks()
     assert len(blocks_fresh) == 1
     fresh_footer = blocks_fresh[0][2]
-    assert "这件事已压在心底一阵子" not in fresh_footer
+    assert "这件事已留心了一阵子" not in fresh_footer
     assert "别每句都用“……”开头" in fresh_footer
     assert "别动不动用“……”开头" not in fresh_footer
 
-    # Ripe by age (>= 4h, unrevealed, turns_engaged=0): actionable micro-cue footer
+    # Ripe by age (>= 4h, unrevealed, turns_engaged=0): clear surface-fact cue (no riddler withholding)
     monkeypatch.setattr(violetdb, "now", lambda: (t0 + timedelta(hours=4, minutes=5)).isoformat())
     blocks_age = store.context_blocks()
     age_footer = blocks_age[0][2]
-    assert "这件事已压在心底一阵子" in age_footer
-    assert "自然露出一丝可察觉的小异常" in age_footer
-    assert "点到即止" in age_footer
+    assert "这件事已留心了一阵子" in age_footer
+    assert "直接给出一个清晰具体的表层切入事实" in age_footer
+    assert "具体表层事实增量" in age_footer
     assert "别每句都用“……”开头" in age_footer
 
     # Ripe by user turns (>= 6 user turns since created_at, even when age < 4h)
@@ -623,12 +632,12 @@ def test_story_store_ripe_seeded_deadlock_break_and_softened_ellipsis(violetdb, 
     for i in range(6):
         violetdb.add_user_message("text", f"日常闲聊第{i + 1}句", created_at=(t0 + timedelta(minutes=i + 1)).isoformat())
     blocks_turns = store.context_blocks()
-    assert "这件事已压在心底一阵子" in blocks_turns[0][2]
+    assert "这件事已留心了一阵子" in blocks_turns[0][2]
 
     # Once revealed_beats is non-empty, ripe_seeded turns off
-    store.append_update(arc["id"], revealed_beat="随口提了一句刚才看手机走神", now=(t0 + timedelta(minutes=35)).isoformat())
+    store.append_update(arc["id"], revealed_beat="随口提了一句收到本家短信", now=(t0 + timedelta(minutes=35)).isoformat())
     blocks_rev = store.context_blocks()
-    assert "这件事已压在心底一阵子" not in blocks_rev[0][2]
+    assert "这件事已留心了一阵子" not in blocks_rev[0][2]
 
     # Active footer & format_decision_note also use softened ellipsis rule
     _, _, active_footer = story_store.format_active_arc_block(dict(arc, status="active"))

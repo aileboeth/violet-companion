@@ -598,6 +598,13 @@
 "会改动东西的工具：要你同意，或点“允许直接用”": [
 "ai/mcp_admin.py"
 ],
+"低频轻提及": [
+"app/views/models.js"
+],
+"低频轻提及（主动联系前参考手机状态）": [
+"ai/control_config.py",
+"app/views/models.js"
+],
 "低（最快）": [
 "ai/control_config.py"
 ],
@@ -1734,6 +1741,9 @@
 "当前人设不启用虚拟故事线": [
 "wx_ilink_py/persona_routes.py"
 ],
+"当前人设自动生效：{0}": [
+"app/views/models.js"
+],
 "当前处于纯个人 1v1 模式：不接收也不回复任何 QQ 群消息和陌生人私聊": [
 "app/views/channels.js"
 ],
@@ -1866,6 +1876,9 @@
 "手动检查": [
 "ai/control_config.py"
 ],
+"手动锁定：{0}": [
+"app/views/models.js"
+],
 "手机 MCP 令牌已保存并刷新连接": [
 "app/views/models.js"
 ],
@@ -1876,6 +1889,13 @@
 "app/views/models.js"
 ],
 "手机已在线 · {0} 工具": [
+"app/views/models.js"
+],
+"手机感知参与度": [
+"ai/control_config.py",
+"app/views/models.js"
+],
+"手机感知参与度已切换": [
 "app/views/models.js"
 ],
 "手机感知（Violet MCP）": [
@@ -1944,7 +1964,7 @@
 "排查日志内容粒度": [
 "ai/control_config.py"
 ],
-"接入手机 MCP 后，主动找你前参考亮屏/应用/电量状态": [
+"接入手机 MCP 后，用于睡眠勿扰判断；是否将手机状态写入提示词由下方「手机感知参与度」决定": [
 "ai/control_config.py"
 ],
 "接口地址不对，或者模型名在这个服务上不存在（接口返回 404）": [
@@ -1963,6 +1983,9 @@
 "control.html"
 ],
 "控制伏笔与转折推进速度": [
+"ai/control_config.py"
+],
+"控制手机 MCP 状态是否进入聊天与主动提示词；动漫校园模板在自动模式下默认静默勿扰（仅判睡眠/勿扰时机）": [
 "ai/control_config.py"
 ],
 "控制故事大纲的内容过滤程度": [
@@ -3553,6 +3576,10 @@
 "跟随主策略（默认）": [
 "ai/control_config.py"
 ],
+"跟随人设自动（校园模板静默勿扰，其余低频轻提及）": [
+"ai/control_config.py",
+"app/views/models.js"
+],
 "跨天多幕连续剧情（AI 与空白人设不启用）": [
 "ai/control_config.py"
 ],
@@ -3857,6 +3884,13 @@
 "青梅竹马": [
 "persona/templates/childhood.json"
 ],
+"静默勿扰（仅判睡眠/勿扰）": [
+"app/views/models.js"
+],
+"静默勿扰（仅判睡眠/勿扰，不写入提示词）": [
+"ai/control_config.py",
+"app/views/models.js"
+],
 "静默时段内不主动发消息": [
 "ai/control_config.py"
 ],
@@ -3871,6 +3905,13 @@
 ],
 "预览之后课表又被修改过了，请重新预览再确认": [
 "ai/schedule/importer.py"
+],
+"高参与": [
+"app/views/models.js"
+],
+"高参与（主动联系与日常聊天都参考）": [
+"ai/control_config.py",
+"app/views/models.js"
 ],
 "高校课表": [
 "app/views/memory.js"

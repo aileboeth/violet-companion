@@ -157,12 +157,21 @@ def getting_to_know(view: RelationshipView) -> bool:
 
 
 def describe(view: RelationshipView, persona_stage: dict | None = None) -> str:
-    """One line for Violet's context: how close the relationship is and what feels natural now."""
+    """One line for Violet's context: how close the relationship is and what feels natural now.
+
+    When a persona defines its own ``stages`` (``persona_stage`` is provided), avoid overlaying generic
+    "撒娇/想念/黏人" prompts on top of the persona's stage text; only explicit distance or long-silence
+    cooling recovery is emitted here.
+    """
     if view.stage == "distance":
         when = (view.distance_at or "")[5:16].replace("T", " ")
         quote = f"（“{view.distance_quote}”）" if view.distance_quote else ""
         return (f"- 对方{'在 ' + when + ' ' if when else ''}明确要求保持轻松友好的距离{quote}："
                 "不撒娇、不用亲昵的称呼，对方自己放开了再说。")
+    if persona_stage is not None:
+        if view.cooled:
+            return "- 之前挺熟，但有好一阵子没聊了：先自然地接上，亲近慢慢找回来，不埋怨对方。"
+        return ""
     lvl = warmth_level(view, persona_stage)
     if lvl >= 2:
         ev = f"（{'，'.join(view.evidence)}）" if view.evidence else ""

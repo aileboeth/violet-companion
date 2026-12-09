@@ -254,7 +254,7 @@ def _recorder_messages(arc: dict[str, Any], core: PersonaCore, user_message: str
         "若两人只是约好明天/周末再去处理、事情还没真正落地，不要把 resolved_now 或 ready_to_advance 设为 true；"
         "反之，若当前已处 climax（关键转折阶段）且她已明确说出并执行了最终决定/回绝/澄清/和解、核心矛盾已实质落地，"
         "请果断将 resolved_now 设为 true 并写清 resolved_summary，避免一直卡在 climax。\n"
-        "6. 当对方在本轮主动表达关心、追问异常或察觉她有心事/心不在焉时，绝不可在 next_turn_brief 里写压制互动的指令（如“若对方追问仍先遮掩/继续隐瞒/岔开话题”）；应引导下一轮在当前幕暴露边界内顺势松一点口、自然回应对方关心。\n"
+        "6. 当对方在本轮主动表达关心或追问异常/“怎么了/为什么”时，绝不可在 next_turn_brief 里写压制互动或 0 信息糊弄的指令（如“若对方追问仍先遮掩/继续说没什么/岔开话题”）；应引导下一轮给出具体可接话的表层事实增量（留深层缘由后续展开），自然回应对方关心。\n"
         "7. 禁止原地复读与重演同一抉择：对照已有 canon_beats、revealed_beats 与 user_role，凡是她已经明确做过的表态、下过的决心或发出的拒绝/回应，绝不在 next_turn_brief 里安排她再次犹豫、重复表态或重演同一决定；next_turn_brief 应顺着已落地决定往前推进（交代余波、安心收尾或自然翻篇），与已有节点同义复述的内容也不要重复写入。"
     )
     payload = {

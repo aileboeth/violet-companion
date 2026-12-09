@@ -966,7 +966,7 @@ class ProactiveScheduler:
                 else:
                     lines.append(
                         f"- {rel_prefix}，距对方上次说话约 {gap}（今日已主动 {sent_today}/{daily_limit} 次）："
-                        "按你的人设和当前阶段自然热情地来找对方、分享刚发生的小事、撒个娇或说一句想对方，简短自然即可。"
+                        "按你的人设和当前阶段的分寸自然来找对方、分享刚发生的小事或流露一点在意与牵挂，简短自然即可。"
                     )
             else:
                 if long_quiet_first:
@@ -1065,7 +1065,11 @@ class ProactiveScheduler:
             else:
                 lines.append(f"- 你 {last.get('at', '')} 发的那条对方还没回：若没新鲜事就输出 [NO_REPLY]，别重复催问。")
 
-        if class_ok:
+        from ai import phone_state as _ps
+        silent_phone = _ps.effective_sensing_mode() == "silent_dnd"
+        if silent_phone:
+            lines.append("- 时机判断：对方亲口说过正在睡觉、正忙、开会或别打扰时输出 [NO_REPLY]，其余时间按关系与当前阶段自然决定。")
+        elif class_ok:
             lines.append("- 时机判断：对方打游戏、刷视频、刷手机或平时上课都不算勿扰，照常可以发简短轻松的消息；"
                          "无论深夜还是白天/上午补觉，只要屏幕连续熄灭数小时（尤其在充电、步数为 0 或对方提过睡懒觉）疑似仍在睡觉，"
                          "或对方亲口说过正忙/开会/别打扰时，都输出 [NO_REPLY]。")
@@ -1082,13 +1086,14 @@ class ProactiveScheduler:
                 topic = "story_beat"
             if story_beat.get("status") == "seeded":
                 lines.append(
-                    "- 你心里藏着一点轻伏笔（不要讲前因后果、不要倾诉倒苦水，也别直接挑明，"
-                    "只用你的人设口吻借此刻的一点走神、停顿或轻声搭话自然透出一丝可被察觉的小异样，把追问权留给对方；不提也正常）：\n"
+                    "- 你最近有一件想顺口提起的真实小事（如果决定提，就直接给一个清晰具体、可接话的表层事实或念头，"
+                    "严禁发“有点走神……没事”这类欲言又止钓追问的谜语消息；若此刻不想提就彻底不露半句，照常聊别的）：\n"
                     f"  · {story_beat['hook']}"
                 )
             else:
                 lines.append(
-                    "- 你眼下正被一件事牵动心绪（适合自然向对方倾诉、试探求助或顺口提一句，别像念旁白）：\n"
+                    "- 你眼下正经历一件事（若要聊起，用自己的口吻直接分享眼下具体进展或真实态度；你自有主见，"
+                    "只是愿意跟对方聊聊、听听对方想法，绝不把人生决定甩给对方，也不像念旁白）：\n"
                     f"  · {story_beat['hook']}"
                 )
         if life_events:
@@ -1177,12 +1182,12 @@ class ProactiveScheduler:
             if status == "seeded":
                 created = parse_time(arc.get("created_at"))
                 revealed = arc.get("revealed_beats") or []
+                if not StoryDirector(violetdb, core)._stage_allows_advance(arc):
+                    return None
                 if warmth == 0:
                     if revealed or created is None or (cur_dt - created) < timedelta(hours=6):
                         return None
-                    if int(arc.get("stage_min") or 0) > 1:
-                        return None
-                    if not StoryDirector(violetdb, core)._stage_allows_advance(arc):
+                    if int(arc.get("stage_min") or 0) > 0:
                         return None
                 else:
                     min_age = timedelta(hours=6 if not revealed else 12)
@@ -1594,7 +1599,9 @@ class ProactiveScheduler:
     @staticmethod
     def _phone_moment(current: datetime) -> str | None:
         try:
-            from ai import phone_events
+            from ai import phone_events, phone_state
+            if phone_state.effective_sensing_mode() == "silent_dnd":
+                return None
             return phone_events.pending_moment(current) if phone_events.enabled() else None
         except Exception:                                   # noqa: BLE001
             return None

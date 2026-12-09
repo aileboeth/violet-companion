@@ -440,7 +440,9 @@ class ContextEngine:
                     view = assess(self.db)
                     self._relationship = view
                     if view.stage == "distance":
-                        lines.append(describe(view, persona_stage=persona_stage))
+                        desc = describe(view, persona_stage=persona_stage)
+                        if desc:
+                            lines.append(desc)
                 except Exception:
                     logger.exception("relationship view unavailable")
             return lines
@@ -453,7 +455,9 @@ class ContextEngine:
             try:
                 view = assess(self.db)
                 self._relationship = view
-                lines.append(describe(view, persona_stage=persona_stage))
+                desc = describe(view, persona_stage=persona_stage)
+                if desc:
+                    lines.append(desc)
             except Exception:
                 logger.exception("relationship view unavailable")
         return lines
@@ -621,7 +625,16 @@ class ContextEngine:
         except Exception:
             logger.exception("persona files unavailable; persona sections skipped")
             return []
-        core_lines = core.render().splitlines()
+        stage_idx: int | None = None
+        try:
+            from ai.channels.context import current as _cur_ch
+            from ai import persona_templates as _pt
+            st = _pt.stage(_cur_ch().channel, self.db)
+            if st is not None:
+                stage_idx = int(st.get("index") or 0)
+        except Exception:                                   # noqa: BLE001
+            stage_idx = None
+        core_lines = core.render(stage_index=stage_idx).splitlines()
         sections = [_Section("persona_core", 0, core_lines[0], core_lines[1:], trim_from_end=False)]
         self._is_ai = bool(core.is_ai)
         # 2026-10-30: the pipeline's abilities note (ai/tool_manager.abilities_note) replaces the ability / sticker lists
@@ -632,7 +645,7 @@ class ContextEngine:
             if not listed:
                 sections.append(self._ai_ability_section())
         else:
-            sections.append(self._life_section(mode, user_message, call_context, LifeStore(self.db)))
+            sections.append(self._life_section(mode, user_message, call_context, LifeStore(self.db), core=core))
             if not getattr(core, "is_blank", False):
                 sections += self._story_sections(core)
         if mode == "chat":
@@ -808,17 +821,42 @@ class ContextEngine:
                 return f"昨天{period}（{mmdd}）" if period else f"昨天（{mmdd}）"
         return f"{mmdd} {period}" if period else mmdd
 
-    def _life_section(self, mode: str, user_message: str, call_context: dict[str, Any], store) -> _Section:
-        header = (
-            "【你的生活状态（仅『已发生』为真，早些时段的事别说成“刚”在做，别现编、别矛盾；"
-            "聊到时用自己的话自然带过，严禁照抄原句或报流水账）】"
+    def _life_section(
+        self,
+        mode: str,
+        user_message: str,
+        call_context: dict[str, Any],
+        store,
+        *,
+        core=None,
+    ) -> _Section:
+        campus_atmosphere = bool(
+            core is not None
+            and getattr(core, "has_school", False)
+            and not getattr(core, "is_ai", False)
+            and not getattr(core, "is_blank", False)
         )
+        if campus_atmosphere:
+            header = (
+                "【你的生活状态（重大经历仅『已发生』为真，早些时段的事别说成“刚”在做，绝不编对方此刻状态、真实天气或新人物；"
+                "允许按人设顺口带一点你自身视角的轻量校园微氛围如教室后排/下课走廊/图书馆靠窗/整理笔记，用自己的话自然带过，严禁照抄原句或报流水账）】"
+            )
+        else:
+            header = (
+                "【你的生活状态（仅『已发生』为真，早些时段的事别说成“刚”在做，别现编、别矛盾；"
+                "聊到时用自己的话自然带过，严禁照抄原句或报流水账）】"
+            )
         if mode == "chat":
             # 2026-11-11 (audit R3): shown on every turn. Before, keywords decided ("书", "听", a long message, a
             # question about her) whether she saw her own day at all -- one turn she knew what she had done today,
             # the next she did not.
             violet_said = [m["content"] or "" for m in self._session_messages() if m["role"] != "user"]
-            return _Section("violet_life", 4, header, [l["text"] for l in self._natural_life_lines(store, violet_said)])
+            return _Section(
+                "violet_life",
+                4,
+                header,
+                [l["text"] for l in self._natural_life_lines(store, violet_said, campus_atmosphere=campus_atmosphere)],
+            )
         from ai.memory_model import parse_time
         now_dt = parse_time(self.db.now())
         event_ctx = call_context.get("event_context")
@@ -841,9 +879,15 @@ class ContextEngine:
                 when = self._event_when_label(src, now_dt)
                 lines.append(f"- {when}：{ev['content']}（已发生）")
             if not lines:
-                lines.append(
-                    "- 此刻没有额外要专门分享的生活日常事件，别现编已发生过的经历，也不要拿未记录的琐碎家务凑数。"
-                )
+                if campus_atmosphere:
+                    lines.append(
+                        "- 此刻没有额外要专门分享的生活日常事件，别现编已发生过的经历，也不要拿未记录的琐碎家务凑数；"
+                        "可顺着当下的小念头、之前聊过的话茬或你自身视角的轻量校园微氛围自然搭一句。"
+                    )
+                else:
+                    lines.append(
+                        "- 此刻没有额外要专门分享的生活日常事件，别现编已发生过的经历，也不要拿未记录的琐碎家务凑数。"
+                    )
             return _Section("violet_life", 4, header, lines)
         lines = []
         for event in store.recent_happened(days=7)[-3:]:
@@ -867,7 +911,13 @@ class ContextEngine:
             lines.append("- 最近没有记录的生活事件：可以聊想法和打算，但不要说自己做过什么。")
         return _Section("violet_life", 4, header, lines)
 
-    def _natural_life_lines(self, store, violet_said: list[str]) -> list[dict[str, Any]]:
+    def _natural_life_lines(
+        self,
+        store,
+        violet_said: list[str],
+        *,
+        campus_atmosphere: bool = False,
+    ) -> list[dict[str, Any]]:
         """Violet's day (ai/daily_life.py) and which parts she already mentioned."""
         from ai.daily_life import DailyLife, SOURCE, earlier_messages, violet_told, item_details, mentions_life
         from ai.memory_model import parse_time
@@ -898,9 +948,19 @@ class ContextEngine:
                 lines.append({"text": f"- 现在：{doing['doing']}（正在做）{said(doing['done'], doing['event'], doing=doing['doing'])}",
                               "content": doing["done"]})
             elif today["quiet"]:
-                lines.append({"text": "- 今天：没做什么特别的，普普通通的一天；现在也没在忙什么", "content": ""})
+                quiet_line = (
+                    "- 今天：没安排什么特别的课外大事，按平时校园节奏待着；聊起近况可顺口带一点自身视角的轻量校园微氛围（如教室后排、图书馆靠窗、整理笔记），别编重大经历或对方状态"
+                    if campus_atmosphere
+                    else "- 今天：没做什么特别的，普普通通的一天；现在也没在忙什么"
+                )
+                lines.append({"text": quiet_line, "content": ""})
             else:
-                lines.append({"text": "- 现在：没在做什么特别的事", "content": ""})
+                idle_line = (
+                    "- 现在：没在忙什么特别的大事，可按人设顺口带一点自身视角的轻量校园小状态"
+                    if campus_atmosphere
+                    else "- 现在：没在做什么特别的事"
+                )
+                lines.append({"text": idle_line, "content": ""})
             for ev in (yesterday or {}).get("done", [])[:2]:
                 lines.append({"text": f"- 昨天{ev['slot_label']}：{ev['content']}（已发生）{said(ev['content'], ev, doing=ev.get('doing'))}",
                               "content": ev["content"]})

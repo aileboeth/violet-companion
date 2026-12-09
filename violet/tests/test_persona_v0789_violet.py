@@ -53,20 +53,23 @@ def _all_daily_items(daily_obj: dict) -> list[dict]:
 
 def test_quiet_v130_childhood_anchor_and_notebook_seed():
     q = _load_tpl("quiet")
-    assert q["version"] == "1.3.0"
+    assert q["version"] == "1.4.0"
     assert q["daily_quiet_probability"] == pytest.approx(0.25)
 
-    # Childhood anchor in origin & backstory (comforted + played together when running away; forgotten by user)
+    # Childhood anchor in origin & backstory_late (unlocked at Stage 2+; comforted + played together; forgotten by user)
     origin = q["origin"]
     for kw in ("显赫家族", "小时候", "偷跑", "偶遇", "安慰", "陪她玩", "忘", "旧笔记本"):
         assert kw in origin, kw
     assert "雨伞" not in origin
+    assert q["origin_early"] and "小时候" not in q["origin_early"] and "联姻" not in q["origin_early"]
+    assert q["origin_unlock_stage"] == 2
     # Gender-neutral owner pronoun across quiet.json so _owner_who() flips cleanly without leaking "对他"
     assert "他" not in json.dumps(q, ensure_ascii=False)
 
-    backstory_blob = "\n".join(q["backstory"])
-    for kw in ("小时候", "安慰", "陪玩", "旧笔记本最前面", "前期绝不主动提"):
-        assert kw in backstory_blob, kw
+    backstory_late_blob = "\n".join(q["backstory_late"])
+    for kw in ("小时候", "安慰", "陪玩", "旧笔记本最前面"):
+        assert kw in backstory_late_blob, kw
+    assert "小时候" not in "\n".join(q["backstory"])
 
     # Second story seed (quiet_hidden_notebook) seamlessly ties into the forgotten childhood encounter
     nb_seed = next(s for s in q["story_seeds"] if s["key"] == "quiet_hidden_notebook")
@@ -85,12 +88,12 @@ def test_quiet_v130_early_stages_prevent_premature_melting_and_robotic_habits():
 
     s0 = stages[0]["text"]
     s1 = stages[1]["text"]
-    # Stage 0 explicitly forbids melting / echoing cheesy lines on casual compliments
+    # Stage 0 explicitly forbids melting / echoing cheesy lines on casual compliments & forbids riddler stonewalling
     for banned_phrase in ("我会当真的", "我会记很久", "因为是你", "你是认真的？"):
         assert banned_phrase in s0 and ("严禁回" in s0 or "绝不" in s0)
     assert "客套话不必说" in s0 and "你想多了" in s0
-    assert "绝不提前吐露小时候的事" in s0
-    assert "绝不自爆童年旧事" in s1
+    assert "绝不神神秘秘卖关子" in s0 and "小时候" not in s0
+    assert "不打太极敷衍" in s1 and "童年" not in s1
 
     # Examples & Stage 0 sample must NOT model premature melting, ellipsis spam, or robotic trailing periods
     sample0 = stages[0]["sample"]
@@ -108,7 +111,7 @@ def test_quiet_v130_early_stages_prevent_premature_melting_and_robotic_habits():
 
     avoid = "\n".join(q["avoid"])
     assert "按现在的阶段来" in avoid and "执念与占有欲" in avoid
-    assert "绝不提前自爆小时候的事" in avoid
+    assert "禁谜语人空转" in avoid
 
 
 # ---------------------------------------------------------------------------
@@ -121,9 +124,9 @@ def test_cast_differentiation_anchors_and_violet_pure_initial():
     jr = _load_tpl("junior")
     vi = _load_tpl("violet")
 
-    assert ss["version"] == "1.3.0"
-    assert ch["version"] == "1.3.0"
-    assert jr["version"] == "1.3.0"
+    assert ss["version"] == "1.4.0"
+    assert ch["version"] == "1.4.0"
+    assert jr["version"] == "1.4.0"
 
     # Distinct grounded anchors per cast member
     assert any("刚搬来第一晚" in b and "拖鞋" in b and "台灯" in b for b in ss["backstory"])

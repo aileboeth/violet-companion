@@ -46,7 +46,7 @@ export async function renderModels(root) {
       "section",
       { className: "v-grid v-grid-2" },
       buildWebSearchCard(byKey, webData, () => renderModels(root)),
-      buildPhoneMcpCard(phoneData, () => renderModels(root)),
+      buildPhoneMcpCard(byKey, phoneData, () => renderModels(root)),
     ),
   );
 
@@ -229,11 +229,12 @@ function buildWebSearchCard(byKey, webData, reload) {
   );
 }
 
-function buildPhoneMcpCard(phoneData, reload) {
+function buildPhoneMcpCard(byKey, phoneData, reload) {
   const p = phoneData || {};
   const relay = p.relay || {};
   const health = p.health || {};
   const server = p.server || {};
+  const sensing = p.sensing || {};
   const installed = Boolean(p.installed);
   const deviceConnected = Boolean(health.device_connected || p.connected || server.connected);
   const relayReachable = Boolean(health.reachable);
@@ -265,6 +266,49 @@ function buildPhoneMcpCard(phoneData, reload) {
   } else if (server.url) {
     relayInfo.push(el("div", { className: "v-help v-mono" }, tr("MCP 地址：{0}", server.url)));
   }
+
+  const modeSetting = (byKey && byKey.VIOLET_PHONE_SENSING_MODE) || {};
+  const currentMode = String(modeSetting.value || sensing.configured || "auto");
+  const effectiveMode = String(sensing.effective || (currentMode === "auto" ? "light" : currentMode));
+  const modeChoices =
+    Array.isArray(modeSetting.choices) && modeSetting.choices.length
+      ? modeSetting.choices
+      : [
+          { value: "auto", label: tr("跟随人设自动（校园模板静默勿扰，其余低频轻提及）") },
+          { value: "silent_dnd", label: tr("静默勿扰（仅判睡眠/勿扰，不写入提示词）") },
+          { value: "light", label: tr("低频轻提及（主动联系前参考手机状态）") },
+          { value: "full", label: tr("高参与（主动联系与日常聊天都参考）") },
+        ];
+  const effectiveLabels = {
+    silent_dnd: tr("静默勿扰（仅判睡眠/勿扰）"),
+    light: tr("低频轻提及"),
+    full: tr("高参与"),
+  };
+  const modeSel = el(
+    "select",
+    {
+      className: "v-select",
+      onChange: async () => {
+        modeSel.disabled = true;
+        try {
+          await put("/api/control/settings", {
+            changes: { VIOLET_PHONE_SENSING_MODE: modeSel.value },
+            reason: "phone-sensing-mode",
+          });
+          toast(tr("手机感知参与度已切换"), "ok");
+          reload();
+        } catch (err) {
+          toast(err.message, "err");
+          modeSel.disabled = false;
+        }
+      },
+    },
+    ...modeChoices.map((c) => el("option", { value: c.value, selected: c.value === currentMode }, tr(c.label))),
+  );
+  const modeHelp =
+    currentMode === "auto"
+      ? tr("当前人设自动生效：{0}", effectiveLabels[effectiveMode] || effectiveMode)
+      : tr("手动锁定：{0}", effectiveLabels[effectiveMode] || effectiveMode);
 
   const tokIn = el("input", {
     className: "v-input",
@@ -312,6 +356,13 @@ function buildPhoneMcpCard(phoneData, reload) {
       "div",
       { className: "v-card-body" },
       ...relayInfo,
+      el(
+        "div",
+        { className: "v-field" },
+        el("label", { className: "v-label" }, tr("手机感知参与度")),
+        modeSel,
+        el("div", { className: "v-help" }, modeHelp),
+      ),
       el("div", { className: "v-field" }, el("label", { className: "v-label" }, tr("访问令牌")), tokIn),
       el("div", { className: "v-card-foot" }, connBtn),
     ),

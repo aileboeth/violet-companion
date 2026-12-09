@@ -294,7 +294,12 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
             stage_line = "\n" + ContextEngine._stage_line(stage_info, pdata, call, pt._fill)
         if own_rel:
             rel_label = str(own_rel.get("label") or "")
-            rel_text = pt._fill(str(own_rel.get("text") or ""), pdata, call) + call_line + stage_line
+            raw_rel = (
+                str(own_rel.get("text_early") or own_rel.get("text") or "")
+                if (stages and stage_idx < core.origin_unlock_stage and own_rel.get("text_early"))
+                else str(own_rel.get("text") or "")
+            )
+            rel_text = pt._fill(raw_rel, pdata, call) + call_line + stage_line
         else:
             rel = pt.relationship()
             rel_label = rel["label"]
@@ -322,7 +327,7 @@ def register_persona_routes(app: Flask, violetdb, all_agents=None) -> None:
         else:
             base_prompt = cfg.reply_prompt
 
-        stable = [base_prompt, core.render(), rel_section]
+        stable = [base_prompt, core.render(stage_index=stage_idx if stages else None), rel_section]
         history_in = data.get("history") if isinstance(data.get("history"), list) else []
         history: list[dict[str, str]] = []
         for item in history_in[-12:]:

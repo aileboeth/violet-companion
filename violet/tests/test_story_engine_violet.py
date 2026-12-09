@@ -74,7 +74,7 @@ def test_legacy_builtin_persona_copy_auto_backfills_origin_and_seeds(violetdb, t
     path = pt.control_dir() / "persona_core.json"
     assert not path.exists()
     live = PersonaCore.load()
-    assert "显赫家族" in live.origin and len(live.story_seeds) == 2
+    assert "显赫家族" in live.origin and len(live.story_seeds) == 3
 
     # Simulate a hand-edited older v0.7.80 on-disk copy without origin / story_seeds
     old = json.loads((pt.TEMPLATE_DIR / "quiet.json").read_text(encoding="utf-8"))
@@ -87,7 +87,7 @@ def test_legacy_builtin_persona_copy_auto_backfills_origin_and_seeds(violetdb, t
     core = PersonaCore.load()
     assert core.data["personality"] == ["手改性格"]
     assert "显赫家族" in core.origin
-    assert len(core.story_seeds) == 2
+    assert len(core.story_seeds) == 3
 
     # Custom persona is NOT overwritten with built-in origins
     pt.custom(violetdb, {"name": "小晴", "personality": "爱笑"}, "keep")
@@ -181,7 +181,7 @@ def test_story_director_paces_stage_gate_freeform_and_safety_redlines(violetdb, 
     started = director.start_new_arc(force=True)
     assert started["outcome"] == "started"
     assert started["used_llm"] is False
-    assert started["arc"]["title"] == "老宅打来的陌生号码"
+    assert started["arc"]["title"] == "旧书里夹着的勘误便签"
 
     # Fast pace bypasses stage gate and runs seeded -> active -> climax -> resolved (HE + mood boost)
     monkeypatch.setenv("VIOLET_STORY_PACE", "fast")
@@ -384,7 +384,7 @@ def test_story_control_api_and_sandbox_story_preview(violetdb, tmp_path, monkeyp
     # 2. GET with ?spoiler=1 reveals hidden premise
     r_sp = client.get("/api/persona/story?spoiler=1")
     assert r_sp.status_code == 200
-    assert "老宅" in r_sp.get_json()["active"]["title"]
+    assert "便签" in r_sp.get_json()["active"]["title"]
     assert r_sp.get_json()["active"]["premise"]
 
     # 3. Config update persists cleanly

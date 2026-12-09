@@ -80,7 +80,7 @@ def test_quiet_template_tone_safety_daily_and_interests():
     assert "高冷" in q["relation"]["text"] and "冷漠疏离" in q["relation"]["text"]
     stage0 = q["stages"][0]["text"]
     assert "高冷克制" in stage0 and "客套话不必说" in stage0 and "你想多了" in stage0 and "损友语气" in stage0
-    assert "绝不提前吐露小时候的事" in stage0
+    assert "绝不神神秘秘卖关子" in stage0 and "小时候" not in stage0
     assert "呀" not in q["stages"][0]["sample"]
     assert all("呀" not in ex for ex in q["examples"])
     assert all("我会当真" not in ex for ex in q["examples"])

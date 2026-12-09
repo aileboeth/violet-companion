@@ -24,9 +24,12 @@ import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from ai.settings import env_bool, env_float
+from ai.settings import env_bool, env_float, env_str
 
 logger = logging.getLogger("violet.phone_state")
+
+SENSING_MODES = ("auto", "silent_dnd", "light", "full")
+DEFAULT_SENSING_MODE = "auto"
 
 TOOLS = ("get_screen_state", "get_foreground_app", "battery", "get_app_usage_stats",
          # Violet MCP 1.4.1: life state (each one switched on by the owner on the phone)
@@ -54,10 +57,48 @@ CHAT_ALARM_HOURS = 3.0
 AUDIO_KINDS = {"wired_headphones": "插着有线耳机", "usb_headset": "插着 USB 耳机"}
 
 
-def enabled_for(kind: str) -> bool:
+def configured_sensing_mode() -> str:
+    """Configured phone sensing participation mode: auto | silent_dnd | light | full."""
+    raw = (env_str("VIOLET_PHONE_SENSING_MODE", DEFAULT_SENSING_MODE) or DEFAULT_SENSING_MODE).strip().lower()
+    return raw if raw in SENSING_MODES else DEFAULT_SENSING_MODE
+
+
+def effective_sensing_mode(core: Any = None) -> str:
+    """Resolved phone sensing mode after applying persona default when configured as 'auto'.
+
+    - silent_dnd: phone MCP only runs code-level sleep/DND timing checks; never injects app/music/battery into prompts.
+    - light     : phone snapshot goes into proactive prompt (and chat only if VIOLET_PHONE_CONTEXT_CHAT=1).
+    - full      : phone snapshot goes into both proactive and ordinary chat prompts.
+    """
+    cfg = configured_sensing_mode()
+    if cfg in ("silent_dnd", "light", "full"):
+        return cfg
+    if core is None:
+        try:
+            from ai.persona import PersonaCore
+            core = PersonaCore.load()
+        except Exception:                                   # noqa: BLE001
+            return "light"
+    default_mode = getattr(core, "default_phone_sensing", None)
+    if default_mode in ("silent_dnd", "light", "full"):
+        return str(default_mode)
+    return "light"
+
+
+def allows_prompt_context(kind: str = "proactive", core: Any = None) -> bool:
+    """Whether phone snapshot text may be injected into LLM prompts for `kind` ('proactive' | 'chat')."""
+    mode = effective_sensing_mode(core)
+    if mode == "silent_dnd":
+        return False
     if kind == "chat":
+        if mode == "full":
+            return env_bool("VIOLET_PHONE_CONTEXT", True) or env_bool("VIOLET_PHONE_CONTEXT_CHAT", False)
         return env_bool("VIOLET_PHONE_CONTEXT_CHAT", False)
     return env_bool("VIOLET_PHONE_CONTEXT", True)
+
+
+def enabled_for(kind: str) -> bool:
+    return allows_prompt_context(kind)
 
 
 def _minutes(seconds: Any) -> str:
@@ -305,8 +346,12 @@ def _cached_snapshot(now: datetime | None = None) -> tuple[dict[str, dict[str, A
 
 
 def sleep_check(now: datetime | None = None, *, sleep_in_hint: bool = False) -> tuple[bool, str]:
-    """Cached, fail-open check for whether the owner is likely sleeping right now."""
-    if not enabled_for("proactive"):
+    """Cached, fail-open check for whether the owner is likely sleeping right now.
+
+    Active whenever VIOLET_PHONE_CONTEXT is enabled, including in 'silent_dnd' mode (so campus personas
+    still avoid disturbing a sleeping user without injecting phone telemetry text into chat prompts).
+    """
+    if not env_bool("VIOLET_PHONE_CONTEXT", True):
         return False, ""
     try:
         data, cached_now, _ = _cached_snapshot(now)

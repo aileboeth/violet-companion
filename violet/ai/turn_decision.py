@@ -240,14 +240,20 @@ def _should_probe_seeded(db, arc: dict[str, Any], msg: str) -> bool:
     return turn_num >= SEEDED_PROBE_EVERY_TURNS and turn_num % SEEDED_PROBE_EVERY_TURNS == 0
 
 
-def _current_stage_label(db) -> str:
+def _current_stage_info(db) -> tuple[int | None, str]:
     try:
         from ai.channels.context import current
         from ai import persona_templates as pt
         st = pt.stage(current().channel, db)
-        return str((st or {}).get("label") or "")
+        if st is None:
+            return None, ""
+        return int(st.get("index") or 0), str(st.get("label") or "")
     except Exception:                                       # noqa: BLE001
-        return ""
+        return None, ""
+
+
+def _current_stage_label(db) -> str:
+    return _current_stage_info(db)[1]
 
 
 def should_decide(
@@ -336,7 +342,7 @@ def format_decision_note(decision: dict[str, Any]) -> str:
         lines.append(f"- 本轮推进策略：{plan}")
     limit = str(decision.get("reveal_limit") or "").strip()[:75]
     if limit:
-        lines.append(f"- 边界与防剧透：{limit}")
+        lines.append(f"- 信息增量与边界：{limit}")
     tools = [str(t).strip() for t in (decision.get("suggested_tools") or []) if str(t).strip()]
     tool_reason = str(decision.get("tool_reason") or "").strip()[:60]
     if tools:
@@ -349,6 +355,7 @@ def format_decision_note(decision: dict[str, Any]) -> str:
         f"{TURN_DECISION_HEADER}\n"
         f"{body}\n"
         "规则：消化后完全用角色自己的自然口吻聊天（每次1-3条短消息，别每句重复称呼对方，别每句都用“……”开头），"
+        "对方追问时必须给出具体可接话的表层事实增量，绝不反复回“没什么/以后再说”空转或冷漠甩“不想聊”；"
         "未实际调用发图工具成功前不要声称已发出或发送照片/图片/截图/文件，绝不照念以上文字，也不提“大纲/决断/策略/工具”。"
     )
 
@@ -399,12 +406,13 @@ def decide_turn(
     offered_tools = available_tool_hints(db, direct_tools)
     ident = core.data.get("identity") or {}
     rel = core.data.get("relation") or {}
+    stage_idx, stage_label = _current_stage_info(db)
     persona_brief = {
         "name": ident.get("name") or "Violet",
         "relation": rel.get("label") or "",
-        "stage": _current_stage_label(db),
-        "origin": core.origin[:120],
-        "personality": (core.data.get("personality") or [])[:2],
+        "stage": stage_label,
+        "origin": core.origin_for_stage(stage_idx)[:120],
+        "personality": core.personality_for_stage(stage_idx)[:2],
     }
 
     arc_brief = None
@@ -439,10 +447,12 @@ def decide_turn(
         "供第二层【聊天模型】照着演戏，防止聊天模型忘大纲、提前剧透、人设跑偏或漏用关键工具。\n"
         f"{rules_line}\n"
         f"{identity_clause}"
-        "剧情与对话规则：严禁提前剧透 future_acts_preview 里尚未发生的后续章节；"
+        "剧情与反谜语人硬规则：严禁提前剧透 future_acts_preview 里尚未发生的后续章节，但也绝不允许为了防剧透而要求回复 0 信息空转；"
+        "没准备提剧情就彻底不提，绝不写“继续嘴硬说没什么/先遮掩/以后再说”或“装走神钓追问”；"
+        "一旦对方追问“怎么了/发生什么了/为什么”，本轮 response_plan 必须给出具体可接话的表层事实增量（可把深层原因留待后续自然展开），既不一次性全剧透，也不糊弄或冷漠拒聊；"
         "若对方此刻在聊普通日常或换了话题，必须优先顺着对方聊、绝不强行把话题拽回剧情；"
-        "但当 trigger_reason 为 seeded_periodic_probe 且 active_arc.status 为 seeded、当前气氛自然时，"
-        "可选择 act_action='reveal_hint'，在顺着对方聊的同时轻带一丝可察觉的小异常，点到即止、把追问权留给对方。\n"
+        "当 trigger_reason 为 seeded_periodic_probe 且 active_arc.status 为 seeded、当前气氛自然时，"
+        "可选择 act_action='reveal_hint'，顺着聊天自然带出一个清晰具体的表层事实或小念头，绝不搞欲言又止。\n"
         "response_plan 写法红线：\n"
         "1. 严禁在 response_plan 或 character_note 中规定小说式物理动作/舞台指令（如“攥着发绳/按灭屏幕/低头看手机/指尖发凉/红着眼眶”等第三人称或文字剧动作描写），微信聊天只靠自然口语、停顿和措辞传达情绪。\n"
         "2. 写 response_plan 前先核对 recent_chat，严禁重复最近几轮已经问过的收尾问句（例如刚问过“今晚还忙吗”，绝不再问“今晚还有事要忙吗”）。\n"
@@ -453,8 +463,8 @@ def decide_turn(
         f'"act_action": "hold|reveal_hint|advance_act|climax_push|{resolve_action}|pause_for_user", '
         '"emotion_tone": "本轮情绪基调(<=28字)", '
         '"character_note": "人设反差/语气微调提醒(<=40字，不写小说动作指令)", '
-        '"response_plan": "本轮聊天怎么接、推进到什么程度(<=75字，不写物理舞台动作、不重复近期问句)", '
-        '"reveal_limit": "本轮不能剧透或越界的事(<=55字)", '
+        '"response_plan": "本轮聊天怎么接、给出哪条具体表层事实或态度(<=75字，禁0信息糊弄与舞台动作)", '
+        '"reveal_limit": "本轮可说清的表层事实与暂留后文的深层/后续幕(<=55字，禁要求说没什么)", '
         '"suggested_tools": [], "tool_reason": "建议工具原因(不用则空，<=45字)"}'
     )
     payload = {

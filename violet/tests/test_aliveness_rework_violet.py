@@ -498,14 +498,23 @@ def test_stage_scaled_proactive_warmth_pace_and_daily_life(isolated_data, violet
     plan = dl.plan_for(date(2026, 11, 23), tz)
     assert 1 <= len(plan) <= 2
 
-    # Single-call proactive note includes warmth level and non-DND note when VIOLET_SCHEDULE_PROACTIVE=0
+    # Single-call proactive note includes warmth level; campus template defaults to silent_dnd,
+    # and switching VIOLET_PHONE_SENSING_MODE=light restores phone timing note when VIOLET_SCHEDULE_PROACTIVE=0
     monkeypatch.setenv("VIOLET_SCHEDULE_PROACTIVE", "0")
+    note_silent, _ = sched._compose_proactive_note(
+        view=RelationshipView(stage="warming", chat_days=10), level=2, since_user=180.0,
+        sent_today=1, daily_limit=5, unanswered=[], life_events=[], upcoming=[], open_plans=[],
+        web_findings=[], schedule_moments=[], recent=[], habit_note=None, class_ok=True,
+    )
+    assert "熟络活跃" in note_silent and "打游戏" not in note_silent
+    monkeypatch.setenv("VIOLET_PHONE_SENSING_MODE", "light")
     note, _ = sched._compose_proactive_note(
         view=RelationshipView(stage="warming", chat_days=10), level=2, since_user=180.0,
         sent_today=1, daily_limit=5, unanswered=[], life_events=[], upcoming=[], open_plans=[],
         web_findings=[], schedule_moments=[], recent=[], habit_note=None, class_ok=True,
     )
     assert "熟络活跃" in note and "打游戏" in note and "上课都不算勿扰" in note
+    monkeypatch.delenv("VIOLET_PHONE_SENSING_MODE", raising=False)
 
     # Explicit "less" preference disables interval speedup
     sched.profile.preferences.set_explicit("proactive_chat", "less", evidence="少主动发", user_message="以后少主动发消息")

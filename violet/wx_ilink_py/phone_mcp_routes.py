@@ -90,6 +90,7 @@ def register_phone_mcp_routes(app: Flask, reload_agents=None) -> None:
 
     @app.get("/api/control/phone-mcp")
     def phone_mcp_status():
+        from ai import phone_state
         info = load_relay()
         server = server_entry()
         return ok({
@@ -97,6 +98,10 @@ def register_phone_mcp_routes(app: Flask, reload_agents=None) -> None:
             "install_command": install_command(), "app_url": APP_URL, "server_name": SERVER_NAME,
             "set_port_command": (install_command() or "").replace(" install", " set-port") or None,
             "task": _task_info(),
+            "sensing": {
+                "configured": phone_state.configured_sensing_mode(),
+                "effective": phone_state.effective_sensing_mode(),
+            },
             "server": None if server is None else {
                 "status": server.get("status"), "enabled": server.get("enabled"),
                 "tools": len(server.get("tools") or []), "url": server.get("url"),
